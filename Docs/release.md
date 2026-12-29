@@ -1,5 +1,7 @@
 # 正式发版与自动更新指南（Release & Auto-Updates）
 
+> 相关文档：[README (English)](../README.md) · [简体中文 README](../README.zh-CN.md) · [技术架构指南](architecture.md) · [CHANGELOG](../CHANGELOG.md)
+
 本文档说明 **Xiaomi Remote**（macOS `darwin/arm64`）的完整正式发版流水线、一次性密钥与证书配置、日常发版步骤、产物校验方式及常见问题排查。
 
 ---

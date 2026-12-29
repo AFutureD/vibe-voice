@@ -1,127 +1,140 @@
+<div align="center">
+
+English | [简体中文](README.zh-CN.md)
+
 # Xiaomi Remote
 
+**Turn your Xiaomi Bluetooth Voice Remote into a wireless macOS microphone and customizable macro controller.**
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform: macOS 13+](https://img.shields.io/badge/macOS-13.0%2B-black.svg)](#requirements)
-[![Built with MyGo](https://img.shields.io/badge/UI-MyGo-00ADD8.svg)](https://mygo.run)
+[![Platform: macOS arm64](https://img.shields.io/badge/macOS-13.0%2B%20arm64-black.svg)](#download--install)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg)](go.mod)
+[![MyGo 1.0](https://img.shields.io/badge/UI-MyGo%201.0-FF6900.svg)](https://mygo.run)
+[![Release v0.1.0](https://img.shields.io/github/v/release/AFutureD/xiaomi-remote-control-vide?label=Release&color=2EA44F)](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/tag/v0.1.0)
 
-A native macOS application that turns your Xiaomi Bluetooth Voice Remote (**RC001 / RC003**) into a wireless microphone and customizable macro controller.
+<br />
 
-> 小米蓝牙语音遥控器（RC001 / RC003）macOS 原生桌面客户端 — 使用 [MyGo](https://mygo.run) 原生 UI 与 Swift CoreBluetooth / macOS 系统模块构建，提供无线语音麦克风桥接与全按键自定义映射。
+<img src="assets/blender/renders/perspective_bottom_34.png" alt="Xiaomi Bluetooth Remote 2 Pro (RC003) 3D Studio Render" width="760" />
 
-Rewritten with [MyGo](https://mygo.run) Native UI, Go core protocol/state packages, and Swift native modules (`CoreBluetooth`, `CoreAudio`, `IOKit HID`, `CGEvent`), inspired by [HD838A/remote-mic-app](https://github.com/HD838A/remote-mic-app).
+</div>
+
+---
+
+**Xiaomi Remote** is a native macOS application built with **[MyGo 1.0](https://mygo.run)** (retained-tree native UI), **Go 1.27** core protocol/bridge packages, and **Swift** native modules (`CoreBluetooth`, `CoreAudio` / `AVAudioEngine`, `IOKit HID`, `CGEvent`) loaded directly on macOS via `purego` without cgo.
+
+---
+
+## Download & Install
+
+Prebuilt **Apple Silicon (`darwin/arm64`)** releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled for Gatekeeper:
+
+- **Direct Download (Signed & Notarized DMG):** [Latest GitHub Release](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/latest)
+- **One-Line Install Script:**
+
+```bash
+curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/latest/download/install.sh | sh
+```
+
+> [!NOTE]
+> Installed copies receive signed Sparkle-style in-app updates automatically (Ed25519 `signature2` verification, bsdiff delta patches, and startup crash rollback).
 
 ---
 
 ## Features
 
-- **BLE ATVV Voice Bridge** — Direct Swift `CoreBluetooth` connection to Xiaomi remotes over the Android TV Voice (ATVV) GATT service (`AB5E0001-…`), decoding 16 kHz / 8 kHz IMA-ADPCM streams in real time with automatic session recovery and battery/RSSI telemetry.
-- **CoreAudio Virtual Microphone Routing** — Routes decoded remote PCM audio directly into virtual audio loopback devices (`MiRemoteV 2ch` or `BlackHole 2ch`) so any macOS app (Dictation, Siri, Zoom, Wispr Flow, etc.) can use the remote as a microphone.
-- **Kernel `F5 → Fn/Globe` HID Remapping & 12-Button Custom Mapping** — Applies kernel-level HID `UserKeyMapping` to turn the remote's voice button into `Fn/Globe` (automatically restored on exit), paired with customizable short/long-press actions across all 12 buttons (keystrokes, media keys, mouse movement/clicks, scrolling) visualized on a pixel-accurate Blender 3D **RC003** remote model.
-- **macOS Menu Bar Background Mode** — Closing the main window hides the app cleanly into the macOS menu bar while keeping BLE voice streaming, CoreAudio routing, and HID button remapping active.
-- **Local WAV Recordings** — Automatically saves voice sessions as local 16 kHz mono WAV files with in-app playback and file management.
-- **Usage Statistics & Bilingual UI** — Tracks voice sessions, audio duration, and button presses locally, with built-in English / Chinese (`EN` / `中文`) interface switching.
+- **BLE ATVV 16 kHz Voice Bridge** — Direct Swift `CoreBluetooth` transport for **Xiaomi Bluetooth Remote 2 (`RC001`)**, **Remote 2 Pro (`RC003`)**, and **`ARN9`** (low-nibble-first ADPCM) over the Android TV Voice GATT service (`AB5E0001-…`), with real-time 16 kHz IMA-ADPCM decoding, `[1, 2, 1] >> 2` smoothing, strict 4-step device admission, bounded auto-reconnect, and live Battery / Power-State telemetry (`180F` / `2A19` / `2BED`).
+- **CoreAudio Virtual Microphone Routing** — Routes decoded PCM audio directly to a targeted CoreAudio output device (`MiRemoteV 2ch` or `BlackHole 2ch`) with `0%–1000%` software gain, automatic virtual-mic unmute/audibility repair, and **zero changes to macOS system default devices**. The `AVAudioEngine` starts lazily on speech and auto-stops after `2.5s` of silence.
+- **Kernel `UserKeyMapping` & 12-Button Custom Mapping** — Applies kernel-level `IOHIDEventSystemClient` `UserKeyMapping` (`F5 → Fn/Globe` or `F5 → 0`, `Power → F20` to prevent accidental sleep, automatically cleared on exit) paired with customizable **Single / Double / Long / Hold** actions across all 12 ordinary buttons via native cascading menus and an interactive, pixel-accurate Blender 3D **RC003** remote preview.
+- **Two Dictation Trigger Modes**:
+  - **Hold to Dictate** — Hardware-level kernel `Fn/Globe` passthrough (or modifier hold) for press-and-hold apps such as macOS Dictation and Vokie.
+  - **Tap to Toggle** — Software trigger synthesis with a **`150 ms` pre-roll buffer** (so leading syllables are never clipped while dictation activates) and **`750 ms` max tail drain** before releasing the session—ideal for toggle-based tools like Typeless.
+- **Native Menu Bar Background Mode & Optimized Footprint** — Closing the main window hides cleanly into the macOS Menu Bar (and hides the Dock icon) while keeping BLE voice streaming, CoreAudio routing, and HID remapping alive at an optimized idle footprint (**~56 MB** memory, **0** idle timer/HAL wakeups).
+- **Opt-In Local WAV Recordings, Usage Analytics & Live Bilingual UI** — Optional local 16 kHz mono WAV recordings with SHA-256 manifests and in-app playback, local usage statistics with a **12-week activity heatmap**, built-in **English / 简体中文** live switching, and Sparkle-style MyGo auto-updates.
 
 ---
 
-## Project Structure
+## macOS Permissions & Setup
+
+| Component | Required For | Setup |
+| --- | --- | --- |
+| **Bluetooth** | BLE scanning, ATVV 16 kHz voice streaming, battery & model telemetry | Grant when prompted, or enable in **System Settings → Privacy & Security → Bluetooth**. |
+| **Input Monitoring** | `IOKit` HID capture of the Xiaomi remote (`VID 0x2717 / PID 0x32B8`) | Enable in **System Settings → Privacy & Security → Input Monitoring**. |
+| **Accessibility** | `CGEvent` shortcut/media/mouse synthesis and software dictation triggers | Enable in **System Settings → Privacy & Security → Accessibility**. |
+| **Virtual Microphone** | Feeding remote audio into macOS Dictation, Siri, Typeless, Vokie, Zoom, etc. | Install **`MiRemoteV 2ch`** or **[BlackHole 2ch](https://existential.audio/blackhole/)**, select it as Output in Xiaomi Remote, and select it as Input in your dictation/meeting app. |
+
+> [!TIP]
+> **Using Karabiner-Elements?** Open **Karabiner-Elements → Devices** and disable / ignore the Xiaomi remote (**Vendor ID `0x2717` / Product ID `0x32B8`**). Otherwise Karabiner may exclusively seize the HID device and conflict with `IOHIDEventSystemClient` `UserKeyMapping` or button capture.
+
+---
+
+## Project Structure & Docs
 
 ```text
 .
-├── main.go                 # App lifecycle, window management, and cleanup hooks
-├── tray.go                 # macOS Menu Bar status item & quick actions
-├── mygo.json               # MyGo bundle configuration & macOS Info.plist permissions
+├── main.go                          # App lifecycle, GC tuning, window/Dock state, updater hooks
+├── tray.go                          # Native macOS Menu Bar status item & signature-throttled NSMenu
+├── mygo.json                        # MyGo 1.0 bundle config, macOS Info.plist & auto-update manifest
 ├── modules/
-│   ├── ble/                # Swift CoreBluetooth native module (ATVV GATT scan/connect/notify)
-│   └── macos/              # Swift macOS host module (CoreAudio, IOKit HID, VoiceKeyMapper, CGEvent, permissions)
+│   ├── ble/                         # Swift CoreBluetooth native module (//mygo:native, purego)
+│   └── macos/                       # Swift macOS host module (CoreAudio, IOKit HID, VoiceKeyMapper, CGEvent)
 ├── internal/
-│   ├── atvv/               # ATVV protocol codecs, 16 kHz IMA-ADPCM decoder, PCM DSP, HID parser & telemetry
-│   ├── bridge/             # Connection/session controller, audio & HID pipeline, recovery state machine
-│   ├── store/              # Local JSON settings, button action presets, usage stats, 16 kHz WAV storage
-│   └── uiapp/              # MyGo native UI pages (Connection, Voice, Mapping, Recordings, Stats, Settings) & Kubai Icons
-└── assets/
-    └── blender/            # Blender 3D RC003 model, textures, renders, and UI button anchor coordinates
+│   ├── atvv/                        # ATVV GATT codecs, IMA-ADPCM decoder, 4-step admission & HID gestures
+│   ├── bridge/                      # Controller, Snapshot state, RecoveryBudget, Fn-tap pre-roll & drain
+│   ├── store/                       # Atomic JSON settings/stats, action presets, 16 kHz WAV recording store
+│   └── uiapp/                       # MyGo 1.0 reactive UI (6 pages), Kubai Icons, embedded 3D RC003 asset
+├── assets/
+│   └── blender/                     # Parametric Blender RC003 model, measurements, Cycles Metal renders & anchors
+├── Docs/
+│   ├── architecture.md              # 4-layer technical architecture guide (Chinese, with code identifiers)
+│   └── release.md                   # Release, signing, Apple notarization & auto-update runbook
+└── .github/workflows/release.yml    # Tag-triggered (v*) macOS arm64 CI build, sign, notarize & release
 ```
 
----
+### Documentation Index
 
-## Requirements
-
-- **macOS 13.0+** (Apple Silicon or Intel)
-- **Go 1.27+** (with `go tool mygo` managed via `go.mod`)
-- **Xcode Command Line Tools / Swift toolchain** (for compiling `modules/ble` and `modules/macos`)
-- **Virtual Audio Driver (recommended for voice routing):** [BlackHole 2ch](https://existential.audio/blackhole/) or `MiRemoteV 2ch`
-- **macOS Permissions:** Bluetooth (BLE communication), Input Monitoring / Accessibility (HID capture & key injection), and optional Microphone access.
+- **[Docs/architecture.md](Docs/architecture.md)** — Detailed 4-layer architecture guide covering Swift native modules, Go ATVV/bridge core, MyGo 1.0 UI & Menu Bar lifecycle, and the Blender 3D RC003 asset pipeline.
+- **[Docs/release.md](Docs/release.md)** — Complete release runbook: GitHub Secrets, Developer ID signing, Apple notarization, Ed25519 delta updates, verification, and troubleshooting.
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history and in-app update notes.
 
 ---
 
-## Quick Start
+## Development, Testing & Building
 
-### Run in Development Mode
+### Prerequisites
+
+- **macOS 13.0+** (Apple Silicon `arm64` recommended)
+- **Go 1.27+** (`go tool mygo` is pinned via [`go.mod`](go.mod))
+- **Xcode Command Line Tools / Swift 6 toolchain** (to build `modules/ble` and `modules/macos`)
+
+### Commands
 
 ```bash
+# Run in development mode (hot builds Go + Swift native modules)
 go tool mygo dev
-```
 
-### Build macOS `.app` Bundle
+# Validate Swift native module contracts, builds & Go bindings
+go tool mygo native check ./modules/ble
+go tool mygo native check ./modules/macos
 
-```bash
-go tool mygo build -skip-dmg
-```
-
-The built application bundle is written to `build/`.
-
-### Vet & Test
-
-```bash
+# Run MyGo static analysis
 go tool mygo vet .
+
+# Run full Go test suite with race detector (no cgo required)
 CGO_ENABLED=0 go test -race ./...
+
+# Build macOS Apple Silicon app bundle & DMG (output in build/)
+go tool mygo build -platform darwin/arm64
 ```
 
----
-
-## Release & Auto-Updates
-
-Tagged releases (`v*`) are built, signed, notarized, and auto-published for **Apple Silicon macOS (`darwin/arm64`)** via [`.github/workflows/release.yml`](.github/workflows/release.yml). Each release uploads a notarized `.dmg`, an Ed25519-signed update archive (`.tar.gz`), delta patches (`.delta`), `SHA256SUMS`, `install.sh`, and `update-darwin-arm64.json` so installed apps update automatically.
-
-For the complete release runbook (one-time GitHub Secrets setup, Standard/Prerelease workflow, CI pipeline breakdown, artifact verification, local signed builds, and troubleshooting), see **[Docs/release.md](Docs/release.md)**.
-
-### Required GitHub Secrets
-
-Configure the following secrets in **Settings → Secrets and variables → Actions** (or via `gh secret set`):
-
-| Secret | Description |
-| --- | --- |
-| `MYGO_UPDATER_PRIVATE_KEY` | Ed25519 private key (`mygo-update.key` from `go tool mygo keygen`) matching `updates.publicKey` in `mygo.json`. |
-| `MACOS_CERTIFICATE` | Base64-encoded `.p12` export of your `Developer ID Application` certificate and private key (`base64 -i certificate.p12 \| gh secret set MACOS_CERTIFICATE`). |
-| `MACOS_CERTIFICATE_PASSWORD` | Password used when exporting the `.p12` certificate. |
-| `APPLE_API_KEY_P8` | App Store Connect API private key (`.p8` PEM text or base64-encoded `.p8`) used by `xcrun notarytool`. |
-| `APPLE_API_KEY_ID` | App Store Connect API Key ID. |
-| `APPLE_API_ISSUER_ID` | App Store Connect API Issuer ID (UUID). |
-| `MACOS_SIGNING_IDENTITY` *(optional)* | Explicit `Developer ID Application: ...` identity name; auto-detected from the `.p12` if omitted. |
-
-### Tag Release Flow
-
-1. Bump `"version"` in `mygo.json` (for example, `"0.1.0"` → `"0.2.0"`).
-2. Add a matching `## 0.2.0` section to `CHANGELOG.md` (embedded into `update-darwin-arm64.json` for in-app release notes).
-3. Commit the changes, create the matching tag, and push:
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-The `Release` workflow validates the tag against `mygo.json` and `CHANGELOG.md`, runs native module checks, `mygo vet`, and `go test -race`, builds/signs/notarizes the `darwin/arm64` `.app` and `.dmg`, verifies `codesign`, `spctl`, and `stapler`, and publishes the GitHub Release automatically (tags containing `-`, such as `v0.2.0-beta.1`, are published as prereleases).
+> [!NOTE]
+> For local rebuilds that preserve macOS TCC permissions (Bluetooth, Input Monitoring, Accessibility), sign with a stable local certificate instead of ad-hoc signing—see [Docs/release.md](Docs/release.md#61-本地签名构建避免-tcc-权限失效).
 
 ---
 
-## Credits
+## Credits & License
 
-- **[Kubai Icons](https://icons.kubai.design)** ([MIT License](https://github.com/kubai087/kubai-icons)) — Crisp vector line and layered color icons used throughout the UI.
-- **[MyGo](https://mygo.run)** — Native cross-platform UI framework and Swift/Go native module bridge powering this application.
-- **[HD838A/remote-mic-app](https://github.com/HD838A/remote-mic-app)** — Original protocol research and product inspiration for bringing Xiaomi Bluetooth voice remotes to macOS.
+- **[Kubai Icons](https://icons.kubai.design)** — Crisp vector line and layered color icons used throughout the interface.
+- **[MyGo](https://mygo.run)** — Native cross-platform UI framework, `purego` Swift/Go native module bridge, and built-in signed updater powering this application.
+- **[HD838A/remote-mic-app](https://github.com/HD838A/remote-mic-app)** — Original ATVV protocol research and product inspiration for bringing Xiaomi Bluetooth voice remotes to macOS.
 
----
-
-## License
-
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+Licensed under the **[MIT License](LICENSE)**.
