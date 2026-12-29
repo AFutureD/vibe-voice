@@ -10,7 +10,7 @@ English | [简体中文](README.zh-CN.md)
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-13.0%2B%20arm64-black.svg)](#download--install)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg)](go.mod)
 [![MyGo 1.0](https://img.shields.io/badge/UI-MyGo%201.0-FF6900.svg)](https://mygo.run)
-[![Release v0.2.0](https://img.shields.io/github/v/release/AFutureD/xiaomi-remote-control-vide?label=Release&color=2EA44F)](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/tag/v0.2.0)
+[![Release v0.2.0](https://img.shields.io/github/v/release/AFutureD/vibe-voice?label=Release&color=2EA44F)](https://github.com/AFutureD/vibe-voice/releases/tag/v0.2.0)
 
 <br />
 
@@ -28,11 +28,11 @@ English | [简体中文](README.zh-CN.md)
 
 Prebuilt **Apple Silicon (`darwin/arm64`)** releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled for Gatekeeper:
 
-- **Direct Download (Signed & Notarized DMG):** [Latest GitHub Release](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/latest)
+- **Direct Download (Signed & Notarized DMG):** [Latest GitHub Release](https://github.com/AFutureD/vibe-voice/releases/latest)
 - **One-Line Install Script:**
 
 ```bash
-curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/AFutureD/vibe-voice/releases/latest/download/install.sh | sh
 ```
 
 > [!NOTE]

@@ -41,7 +41,7 @@ Push tag v<version>
 - **配置来源（[`mygo.json`](../mygo.json)）**：
   - `identifier`: `app.huanan.vibevoice`（macOS Bundle ID，绑定 TCC 权限与更新签名）
   - `slug`: `xiaomi-remote`（发版产物文件名前缀）
-  - `updates.github`: `AFutureD/xiaomi-remote-control-vide`（更新源为 GitHub Releases）
+  - `updates.github`: `AFutureD/vibe-voice`（更新源为 GitHub Releases）
   - `updates.tagPrefix`: `v`
   - `updates.deltas`: `3`（为最近 3 个已发布版本自动生成 bsdiff 增量补丁）
   - `updates.publicKey`: 嵌入客户端二进制的 Ed25519 公钥，用于验证更新清单与安装包
@@ -253,13 +253,13 @@ git push origin v0.2.0-beta.1
 
 1. **查看 Release 状态与资产完整性**：
    ```bash
-   gh release view v0.2.0 --repo AFutureD/xiaomi-remote-control-vide
+   gh release view v0.2.0 --repo AFutureD/vibe-voice
    ```
    确认状态为正式发布（非 Draft；预发布版应标记为 Prerelease）且产物齐全。
 
 2. **验证在线更新清单 `update-darwin-arm64.json`**：
    ```bash
-   curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/latest/download/update-darwin-arm64.json | jq .
+   curl -fsSL https://github.com/AFutureD/vibe-voice/releases/latest/download/update-darwin-arm64.json | jq .
    ```
    检查以下关键字段：
    - `version` 与本次发版版本号一致；
@@ -325,7 +325,7 @@ go tool mygo build -skip-dmg -skip-notarize -sign "Apple Development: Your Name 
 1. 修正 `mygo.json` 的 `"version"` 或在 `CHANGELOG.md` 补全 `## <version>` 章节，提交并推送至 `main`。
 2. 删除本地及远端旧 tag（如果已生成未发布的 Draft Release，一并清理后重打）：
    ```bash
-   gh release delete v0.2.0 --repo AFutureD/xiaomi-remote-control-vide --yes 2>/dev/null || true
+   gh release delete v0.2.0 --repo AFutureD/vibe-voice --yes 2>/dev/null || true
    git tag -d v0.2.0
    git push origin :refs/tags/v0.2.0
    git tag -a v0.2.0 -m "Release v0.2.0"
