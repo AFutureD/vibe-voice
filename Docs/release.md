@@ -150,7 +150,7 @@ Push tag v<version>
 
 ### 步骤 3：本地预检
 
-推送前在本地 macOS 环境运行与 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 和 [`release.yml`](../.github/workflows/release.yml) 一致的完整检查：
+推送前在本地 macOS 环境运行与 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 一致的完整检查：
 
 ```bash
 go tool mygo native check ./modules/ble
@@ -193,10 +193,7 @@ git push origin v0.2.0-beta.1
 
 ## 4. CI 流水线阶段说明
 
-仓库包含两条 GitHub Actions 流水线：
-
-- **常规 CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）**：在每次 `push` 到 `main` 或发起 `pull_request` 时触发 `check-macos`（`macos-latest`，20 分钟超时），执行原生模块检查、`mygo vet` 与 `CGO_ENABLED=0 go test -race -count=1 ./...`。
-- **发版流水线（[`.github/workflows/release.yml`](../.github/workflows/release.yml)）**：在推送 `v*` 标签时触发，由 3 个顺序 Job 组成：
+发版流水线（[`.github/workflows/release.yml`](../.github/workflows/release.yml)）仅在推送 `v*` 标签时触发（`main` 分支常规推送不触发 CI），由 3 个顺序 Job 组成：
 
 ### 4.1 `prepare-release`（Validate tag & create draft release）
 
