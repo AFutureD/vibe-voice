@@ -72,6 +72,8 @@ type Host interface {
 	StopAudio()
 	AudioStats() AudioStats
 	StartHIDMonitor(vendorID, productID int, onReport func(HIDReport)) (HIDMonitor, error)
+	ApplyVoiceKeyMapping(vendorID, productID int, voiceKeyMode string, simulateFnTap, customMappingEnabled bool) (int, error)
+	ClearVoiceKeyMapping(vendorID, productID int) error
 	SendKeyStroke(stroke KeyStroke) error
 	SendVoiceKey(mode string, down bool) error
 	SendMediaKey(kind string) error

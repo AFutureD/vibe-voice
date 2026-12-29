@@ -1,0 +1,569 @@
+// Package uiapp implements the craft-first macOS native MyGo 1.0 interface for Xiaomi Remote.
+package uiapp
+
+import (
+	"fmt"
+	"math"
+	"sync"
+	"sync/atomic"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"xiaomi-remote/internal/atvv"
+	"xiaomi-remote/internal/bridge"
+)
+
+// Page identifies one of the 6 primary application pages.
+type Page string
+
+const (
+	PageConnection Page = "connection"
+	PageMapping    Page = "mapping"
+	PageVoice      Page = "voice"
+	PageRecordings Page = "recordings"
+	PageStats      Page = "stats"
+	PageSettings   Page = "settings"
+)
+
+type triggerSlot string
+
+const (
+	slotSingle triggerSlot = "single"
+	slotDouble triggerSlot = "double"
+	slotLong   triggerSlot = "long"
+)
+
+// App holds the reactive UI state and delegates all actions to bridge.Controller.
+type App struct {
+	ctrl    *bridge.Controller
+	initErr string
+
+	// Reactive signals (mutated only on UI thread via handlers or c.Post).
+	snap             *ui.Signal[bridge.Snapshot]
+	page             *ui.Signal[Page]
+	selectedButton       *ui.Signal[atvv.RemoteButton]
+	speedExpanded        *ui.Signal[bool]
+	connAdvancedExpanded *ui.Signal[bool]
+	voiceScratchpad      *ui.Signal[string]
+	importJSON           *ui.Signal[string]
+	importExpanded       *ui.Signal[bool]
+	importFeedbackEN     *ui.Signal[string]
+	importFeedbackZH     *ui.Signal[string]
+	importIsError    *ui.Signal[bool]
+	holdTalkActive   *ui.Signal[bool]
+
+	sysLocale string
+}
+
+// New constructs an App backed by ctrl. initErr may contain a non-fatal startup warning.
+func New(ctrl *bridge.Controller, initErr string) *App {
+	var initial bridge.Snapshot
+	if ctrl != nil {
+		initial = ctrl.Snapshot()
+	} else {
+		initial = bridge.Snapshot{
+			Phase:         bridge.PhaseStopped,
+			Waveform:      make([]float32, bridge.WaveformBars),
+			ActiveButtons: make(map[atvv.RemoteButton]bool),
+		}
+	}
+
+	return &App{
+		ctrl:            ctrl,
+		initErr:         initErr,
+		snap:             ui.NewSignalFunc(initial, nil),
+		page:             ui.NewSignal(PageConnection),
+		selectedButton:       ui.NewSignal(atvv.ButtonPower),
+		speedExpanded:        ui.NewSignal(false),
+		connAdvancedExpanded: ui.NewSignal(false),
+		voiceScratchpad:      ui.NewSignal(""),
+		importJSON:           ui.NewSignal(""),
+		importExpanded:       ui.NewSignal(false),
+		importFeedbackEN:     ui.NewSignal(""),
+		importFeedbackZH:     ui.NewSignal(""),
+		importIsError:    ui.NewSignal(false),
+		holdTalkActive:   ui.NewSignal(false),
+	}
+}
+
+// lang reads the current effective UI language reactively from snap.Settings.Language.
+func (a *App) lang() string {
+	return effectiveLang(a.snap.Get().Settings.Language, a.sysLocale)
+}
+
+// langPeek reads the current effective UI language without subscribing (for handlers/Draw).
+func (a *App) langPeek() string {
+	return effectiveLang(a.snap.Peek().Settings.Language, a.sysLocale)
+}
+
+// t returns a reactive bilingual string getter for use in ui.Text / ui.Button / Label bindings.
+func (a *App) t(en, zh string) func() string {
+	return func() string {
+		return tr(a.lang(), en, zh)
+	}
+}
+
+// navigateTo switches the active page and performs page-entry hooks (e.g. refreshing permissions).
+func (a *App) navigateTo(target Page) {
+	a.page.Set(target)
+	if (target == PageSettings || target == PageMapping) && a.ctrl != nil {
+		a.ctrl.RefreshPermissions()
+	}
+}
+
+// setImportFeedback updates bilingual import/export status feedback.
+func (a *App) setImportFeedback(isErr bool, en, zh string) {
+	a.importIsError.Set(isErr)
+	a.importFeedbackEN.Set(en)
+	a.importFeedbackZH.Set(zh)
+}
+
+// View mounts the retained MyGo 1.0 view tree. Runs ONCE when the window opens.
+func (a *App) View() {
+	c := ui.Current()
+	a.sysLocale = c.Locale()
+
+	// Subscribe to controller snapshots and marshal updates safely onto the UI thread:
+	// - Skip main-thread wakeups completely while the window is hidden in the Menu Bar,
+	//   resyncing immediately once the window becomes visible again.
+	// - Coalesce rapid snapshot bursts into at most one in-flight c.Post callback.
+	var (
+		disposed         atomic.Bool
+		winHidden        atomic.Bool
+		dirtyWhileHidden atomic.Bool
+		pendingMu        sync.Mutex
+		pendingSnap      bridge.Snapshot
+		hasPending       bool
+		postQueued       bool
+	)
+	if a.ctrl != nil {
+		hiddenReader := c.WindowHidden()
+		winHidden.Store(hiddenReader.Peek())
+		ui.Watch(hiddenReader.Get, func(hidden, _ bool) {
+			winHidden.Store(hidden)
+			if !hidden && dirtyWhileHidden.Swap(false) && !disposed.Load() {
+				a.snap.Set(a.ctrl.Snapshot())
+			}
+		})
+
+		unsub := a.ctrl.Subscribe(func(snap bridge.Snapshot) {
+			if disposed.Load() {
+				return
+			}
+			if winHidden.Load() {
+				dirtyWhileHidden.Store(true)
+				return
+			}
+			pendingMu.Lock()
+			pendingSnap = snap
+			hasPending = true
+			if postQueued {
+				pendingMu.Unlock()
+				return
+			}
+			postQueued = true
+			pendingMu.Unlock()
+
+			c.Post(func() {
+				pendingMu.Lock()
+				next := pendingSnap
+				apply := hasPending
+				hasPending = false
+				postQueued = false
+				pendingMu.Unlock()
+
+				if apply && !disposed.Load() {
+					if winHidden.Load() {
+						dirtyWhileHidden.Store(true)
+						return
+					}
+					a.snap.Set(next)
+				}
+			})
+		})
+		ui.OnCleanup(func() {
+			disposed.Store(true)
+			unsub()
+		})
+		// Sync any snapshot produced between New() and View() mount.
+		c.Post(func() {
+			if !disposed.Load() {
+				a.snap.Set(a.ctrl.Snapshot())
+			}
+		})
+	}
+
+	// Register ⌘1–⌘6 navigation shortcuts.
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.navigateTo(PageConnection) })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.navigateTo(PageMapping) })
+	ui.Shortcut(ui.Cmd, ui.Key3, func() { a.navigateTo(PageVoice) })
+	ui.Shortcut(ui.Cmd, ui.Key4, func() { a.navigateTo(PageRecordings) })
+	ui.Shortcut(ui.Cmd, ui.Key5, func() { a.navigateTo(PageStats) })
+	ui.Shortcut(ui.Cmd, ui.Key6, func() { a.navigateTo(PageSettings) })
+
+	// Toast viewport positioned cleanly at bottom-right.
+	ui.ToastViewport(func(v ui.Element) {
+		v.Style(s.AlignSelf(s.End), s.Margin(0, 20, 20, 0))
+	})
+
+	ui.Row().Style(stRootRow).Children(func() {
+		a.sidebarView()
+		a.mainContentView(c)
+	})
+}
+
+func (a *App) sidebarView() {
+	ui.Column().Style(stSidebar).Children(func() {
+		// App brand header
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 6, 8, 6)).Children(func() {
+			kColorIcon(kubaiColorBrandOrange, 20)
+			ui.Text("Xiaomi Remote").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+		})
+
+		// Live connection status & battery indicator box
+		ui.Column().Style(stSubCard, s.Padding(10), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+					ui.Box().Style(stDotBase, s.Background(func() s.Color {
+						snap := a.snap.Get()
+						switch snap.Phase {
+						case bridge.PhaseReady:
+							return colorSuccessFg
+						case bridge.PhaseScanning, bridge.PhaseConnecting, bridge.PhaseDiscovering, bridge.PhaseAwaitingCaps, bridge.PhaseWaitingReconnect:
+							return colorWarnFg
+						case bridge.PhaseBluetoothUnavailable:
+							return colorDangerFg
+						default:
+							if snap.LastError != "" {
+								return colorDangerFg
+							}
+							return s.Palette.TextMuted
+						}
+					}))
+					ui.Text(func() string {
+						return formatPhase(a.lang(), a.snap.Get().Phase)
+					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+				})
+
+				ui.Show(func() bool {
+					return a.snap.Get().ConnectedDevice != nil
+				}, func() {
+					ui.Row().
+						Tooltip(func() string {
+							dev := a.snap.Get().ConnectedDevice
+							if dev == nil {
+								return ""
+							}
+							return formatPowerState(a.lang(), dev.PowerState)
+						}).
+						Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
+						Children(func() {
+							kReactiveIcon(func() *ui.SVG {
+								dev := a.snap.Get().ConnectedDevice
+								if dev == nil {
+									return kubaiBatteryEmpty
+								}
+								return batteryIconSVG(dev.BatteryLevel, dev.PowerState)
+							}, 14, func() s.Color {
+								dev := a.snap.Get().ConnectedDevice
+								if dev == nil {
+									return s.Palette.TextMuted
+								}
+								return batteryIconColor(dev.BatteryLevel, dev.PowerState)
+							})
+							ui.Text(func() string {
+								dev := a.snap.Get().ConnectedDevice
+								if dev == nil || dev.BatteryLevel < 0 {
+									return "—"
+								}
+								return fmt.Sprintf("%d%%", dev.BatteryLevel)
+							}).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						})
+				})
+			})
+		})
+
+		ui.Divider()
+
+		// 6 Navigation Items (⌘1–⌘6 keyboard shortcuts remain active silently)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Role(ui.RoleNavigation).Children(func() {
+			a.navItem(PageConnection, kubaiBluetooth, "Connection & Audio", "连接与音频")
+			a.navItem(PageMapping, kubaiGamepad, "Button Mapping", "按键映射")
+			a.navItem(PageVoice, kubaiAudioLines, "Voice Input", "语音输入")
+			a.navItem(PageRecordings, kubaiDisc, "Recordings", "本地录音")
+			a.navItem(PageStats, kubaiChartBar, "Statistics", "使用统计")
+			a.navItem(PageSettings, kubaiSettings, "Settings & Logs", "设置与日志")
+		})
+
+		ui.Spacer()
+
+		// Bottom Voice Status: crisp hairline divider + borderless quiet status row when idle
+		ui.Divider()
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Radius(9),
+			s.Padding(8, 8),
+			s.Gap(3),
+			s.Background(func() s.Color {
+				snap := a.snap.Get()
+				switch snap.VoiceWarning {
+				case "critical":
+					return colorDangerBg
+				case "warning":
+					return colorWarnBg
+				default:
+					if snap.VoiceStreaming {
+						return colorMiOrangeSoft
+					}
+					return s.Transparent
+				}
+			}),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+					kDynIcon(kubaiMic, 13, func() s.Color {
+						snap := a.snap.Get()
+						switch snap.VoiceWarning {
+						case "critical":
+							return colorDangerFg
+						case "warning":
+							return colorWarnFg
+						default:
+							if snap.VoiceStreaming {
+								return colorMiOrange
+							}
+							return s.Palette.TextMuted
+						}
+					})
+					ui.Text(a.t("Voice Channel", "语音通道")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+				})
+				ui.Text(func() string {
+					snap := a.snap.Get()
+					lang := a.lang()
+					if !snap.VoiceStreaming {
+						return tr(lang, "Idle", "空闲")
+					}
+					dur := fmt.Sprintf("%.1fs", snap.VoiceDurationSec)
+					switch snap.VoiceWarning {
+					case "critical":
+						return fmt.Sprintf(tr(lang, "%s • Limit!", "%s • 超时!"), dur)
+					case "warning":
+						return fmt.Sprintf(tr(lang, "%s • 60s", "%s • 60s"), dur)
+					default:
+						return fmt.Sprintf(tr(lang, "Streaming %s", "传输 %s"), dur)
+					}
+				}).Style(
+					s.FontSize(11.5),
+					s.FontWeight(s.Semibold),
+					s.NoShrink(true),
+					s.TextColor(func() s.Color {
+						snap := a.snap.Get()
+						switch snap.VoiceWarning {
+						case "critical":
+							return colorDangerFg
+						case "warning":
+							return colorWarnFg
+						default:
+							if snap.VoiceStreaming {
+								return colorMiOrange
+							}
+							return s.Palette.TextMuted
+						}
+					}),
+				)
+			})
+		})
+	})
+}
+
+func (a *App) navItem(target Page, icon *ui.SVG, labelEN, labelZH string) {
+	isActive := func() bool { return a.page.Get() == target }
+	ui.ButtonBase().
+		Style(
+			stNavItem,
+			s.When(func() bool { return !isActive() }, s.Hover(s.Background(colorNavHoverBg))),
+			s.When(isActive, stNavItemActive),
+		).
+		Selected(isActive).
+		OnClick(func() { a.navigateTo(target) }).
+		Children(func() {
+			kDynIcon(icon, 15, func() s.Color {
+				if isActive() {
+					return s.Palette.AccentText
+				}
+				return s.Palette.TextMuted
+			})
+			ui.Text(a.t(labelEN, labelZH)).Style(
+				s.FontSize(12.5),
+				s.FontWeight(func() s.Weight {
+					if isActive() {
+						return s.Semibold
+					}
+					return s.Medium
+				}),
+				s.TextColor(func() s.Color {
+					if isActive() {
+						return s.Palette.AccentText
+					}
+					return s.Palette.Text
+				}),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.NoWrap(true),
+			)
+		})
+}
+
+func (a *App) mainContentView(c *ui.Context) {
+	ui.Column().Style(stMainArea).Role(ui.RoleMain).Children(func() {
+		if a.initErr != "" {
+			ui.Row().Style(stBannerDanger, s.Margin(16, 24, 0, 24)).Children(func() {
+				kIcon(kubaiTriangleAlert, 15, colorDangerFg)
+				ui.Text(a.initErr).Style(s.FontSize(12), s.TextColor(colorDangerFg), s.Grow(1))
+			})
+		}
+
+		// Mount a fresh ScrollView per scrollable tab so switching tabs always resets scroll position to top (y=0).
+		// PageMapping owns its own fixed viewport split (fixed 3D remote left, independent scrollable table right).
+		ui.DynamicOn(a.page.Get, func(p Page) {
+			if p == PageMapping {
+				a.pageMapping(c)
+				return
+			}
+			ui.ScrollView().Style(stPageScroll).Children(func() {
+				switch p {
+				case PageConnection:
+					a.pageConnection(c)
+				case PageVoice:
+					a.pageVoice(c)
+				case PageRecordings:
+					a.pageRecordings(c)
+				case PageStats:
+					a.pageStats(c)
+				case PageSettings:
+					a.pageSettings(c)
+				default:
+					a.pageConnection(c)
+				}
+			})
+		})
+	})
+}
+
+// syncedSwitch binds a native ui.Switch to a boolean derived from a.snap without feedback loops.
+func (a *App) syncedSwitch(
+	labelFn func() string,
+	getter func(bridge.Snapshot) bool,
+	onChange func(bool),
+) ui.Element {
+	local := ui.NewSignal(getter(a.snap.Peek()))
+
+	ui.Watch(func() bool {
+		return getter(a.snap.Get())
+	}, func(v, _ bool) {
+		if local.Peek() != v {
+			local.Set(v)
+		}
+	})
+
+	initialized := false
+	ui.Watch(local.Get, func(v, _ bool) {
+		if !initialized {
+			initialized = true
+			return
+		}
+		if getter(a.snap.Peek()) != v {
+			onChange(v)
+		}
+	})
+
+	return ui.Switch(local, "").Label(labelFn)
+}
+
+// syncedStepSlider binds a native ui.StepSlider to an integer value derived from a.snap.
+func (a *App) syncedStepSlider(
+	labelFn func() string,
+	lo, hi, step float64,
+	getter func(bridge.Snapshot) int,
+	onChange func(int),
+) ui.Element {
+	local := ui.NewSignal(float64(getter(a.snap.Peek())))
+
+	ui.Watch(func() int {
+		return getter(a.snap.Get())
+	}, func(v, _ int) {
+		fv := float64(v)
+		if local.Peek() != fv {
+			local.Set(fv)
+		}
+	})
+
+	initialized := false
+	ui.Watch(local.Get, func(v, _ float64) {
+		if !initialized {
+			initialized = true
+			return
+		}
+		iv := int(v + 0.5)
+		if getter(a.snap.Peek()) != iv {
+			onChange(iv)
+		}
+	})
+
+	return ui.StepSlider(local, lo, hi, step).Label(labelFn)
+}
+
+// syncedSlider binds a smooth native ui.Slider (no tick marks) to an integer value derived from a.snap,
+// optionally snapping emitted changes to multiples of snapStep.
+func (a *App) syncedSlider(
+	labelFn func() string,
+	lo, hi float64,
+	snapStep int,
+	getter func(bridge.Snapshot) int,
+	onChange func(int),
+) ui.Element {
+	local := ui.NewSignal(float64(getter(a.snap.Peek())))
+
+	ui.Watch(func() int {
+		return getter(a.snap.Get())
+	}, func(v, _ int) {
+		fv := float64(v)
+		if local.Peek() != fv {
+			local.Set(fv)
+		}
+	})
+
+	initialized := false
+	ui.Watch(local.Get, func(v, _ float64) {
+		if !initialized {
+			initialized = true
+			return
+		}
+		iv := int(math.Round(v))
+		if snapStep > 1 {
+			iv = int(math.Round(v/float64(snapStep))) * snapStep
+		}
+		if iv < int(lo) {
+			iv = int(lo)
+		}
+		if iv > int(hi) {
+			iv = int(hi)
+		}
+		if getter(a.snap.Peek()) != iv {
+			onChange(iv)
+		}
+	})
+
+	return ui.Slider(local, lo, hi).Label(labelFn)
+}
+
+// pageHeader renders a consistent page heading row.
+func (a *App) pageHeader(titleEN, titleZH string, trailing func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+		ui.Text(a.t(titleEN, titleZH)).Style(stPageTitle, s.Grow(1), s.MinWidth(0)).Role(ui.RoleHeading)
+		if trailing != nil {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(trailing)
+		}
+	})
+}

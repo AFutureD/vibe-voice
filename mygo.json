@@ -1,7 +1,7 @@
 {
   "name": "Xiaomi Remote",
   "slug": "xiaomi-remote",
-  "identifier": "com.xiaomiremote.mygo",
+  "identifier": "app.huanan.vibevoice",
   "version": "0.1.0",
   "out": "build",
   "macos": {

@@ -1,0 +1,153 @@
+{
+  "body_ref_bbox": [
+    328,
+    114,
+    472,
+    685
+  ],
+  "body_rnd_bbox": [
+    327,
+    114,
+    472,
+    685
+  ],
+  "body_iou": 0.951921,
+  "max_button_center_err_px": 0.791,
+  "max_button_radius_err_px": 0.5,
+  "buttons": {
+    "power": {
+      "ref": {
+        "cx": 362.5,
+        "cy": 152.75,
+        "r": 15.75
+      },
+      "rnd": {
+        "cx": 361.75,
+        "cy": 152.5,
+        "r": 15.75
+      },
+      "center_err_px": 0.791,
+      "radius_err_px": 0.0
+    },
+    "voice": {
+      "ref": {
+        "cx": 437.0,
+        "cy": 152.5,
+        "r": 16.0
+      },
+      "rnd": {
+        "cx": 436.25,
+        "cy": 152.25,
+        "r": 16.0
+      },
+      "center_err_px": 0.791,
+      "radius_err_px": 0.0
+    },
+    "dpad": {
+      "ref": {
+        "cx": 400.0,
+        "cy": 243.0,
+        "r": 59.5
+      },
+      "rnd": {
+        "cx": 400.5,
+        "cy": 243.0,
+        "r": 59.25
+      },
+      "center_err_px": 0.5,
+      "radius_err_px": 0.25
+    },
+    "back": {
+      "ref": {
+        "cx": 370.0,
+        "cy": 332.5,
+        "r": 23.75
+      },
+      "rnd": {
+        "cx": 370.5,
+        "cy": 332.5,
+        "r": 23.5
+      },
+      "center_err_px": 0.5,
+      "radius_err_px": 0.25
+    },
+    "home": {
+      "ref": {
+        "cx": 370.0,
+        "cy": 387.0,
+        "r": 23.5
+      },
+      "rnd": {
+        "cx": 370.5,
+        "cy": 387.0,
+        "r": 23.25
+      },
+      "center_err_px": 0.5,
+      "radius_err_px": 0.25
+    },
+    "menu": {
+      "ref": {
+        "cx": 370.0,
+        "cy": 442.0,
+        "r": 23.5
+      },
+      "rnd": {
+        "cx": 370.5,
+        "cy": 442.0,
+        "r": 23.25
+      },
+      "center_err_px": 0.5,
+      "radius_err_px": 0.25
+    },
+    "volume": {
+      "ref": {
+        "cx": 430.0,
+        "cy": 359.5,
+        "r": 23.5,
+        "y0": 309.0,
+        "y1": 410.0,
+        "y_top_center": 332.5,
+        "y_bot_center": 386.5
+      },
+      "rnd": {
+        "cx": 430.5,
+        "cy": 360.0,
+        "r": 23.0,
+        "y0": 310.0,
+        "y1": 410.0,
+        "y_top_center": 333.0,
+        "y_bot_center": 387.0
+      },
+      "center_err_px": 0.707,
+      "radius_err_px": 0.5
+    },
+    "tv": {
+      "ref": {
+        "cx": 430.0,
+        "cy": 442.0,
+        "r": 23.5
+      },
+      "rnd": {
+        "cx": 430.5,
+        "cy": 442.0,
+        "r": 23.25
+      },
+      "center_err_px": 0.5,
+      "radius_err_px": 0.25
+    }
+  },
+  "ui_transparent_check": {
+    "image_size": [
+      628,
+      2336
+    ],
+    "expected_pad_px": 24,
+    "actual_margins_px": {
+      "left": 24,
+      "top": 24,
+      "right": 24,
+      "bottom": 24
+    },
+    "button_count": 13
+  }
+}

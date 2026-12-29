@@ -1,64 +1,97 @@
-import AppKit
-import ApplicationServices
-import AudioToolbox
-import AVFoundation
-import CoreAudio
-import CoreBluetooth
-import CoreGraphics
 import Foundation
-import IOKit
 
 func makeHost() throws -> any Host {
-    StubHost()
+    MacosHost()
 }
 
-final class StubHIDMonitor: HIDMonitor {
-    func close() throws {}
-}
+final class MacosHost: Host {
+    private let audio = AudioOutputManager()
 
-final class StubHost: Host {
     func listOutputDevices() -> [AudioDevice] {
-        []
+        AudioOutputManager.listOutputDevices()
     }
+
     func configureAudioOutput(deviceUID: String, sampleRate: Int) throws {
-        throw NativeError.unsupported
+        try audio.configureAudioOutput(deviceUID: deviceUID, sampleRate: sampleRate)
     }
-    func setOutputVolumePercent(percent: Int) {}
+
+    func setOutputVolumePercent(percent: Int) {
+        audio.setOutputVolumePercent(percent: percent)
+    }
+
     func writePCM16(pcmLE: Data) throws {
-        throw NativeError.unsupported
+        try audio.writePCM16(pcmLE: pcmLE)
     }
+
     func drainAudio(maxWaitMs: Int) async throws {
-        throw NativeError.unsupported
+        try await audio.drainAudio(maxWaitMs: maxWaitMs)
     }
-    func stopAudio() {}
+
+    func stopAudio() {
+        audio.stopAudio()
+    }
+
     func audioStats() -> AudioStats {
-        AudioStats(writtenSamples: 0, clippedSamples: 0, pendingBuffers: 0, running: false, activeDeviceUID: "")
+        audio.audioStats()
     }
-    func startHIDMonitor(vendorID: Int, productID: Int, onReport: @escaping @Sendable (HIDReport) -> Void) throws -> any HIDMonitor {
-        throw NativeError.unsupported
+
+    func startHIDMonitor(
+        vendorID: Int,
+        productID: Int,
+        onReport: @escaping @Sendable (HIDReport) -> Void
+    ) throws -> any HIDMonitor {
+        try HIDMonitorSession.start(vendorID: vendorID, productID: productID, onReport: onReport)
     }
+
+    func applyVoiceKeyMapping(
+        vendorID: Int,
+        productID: Int,
+        voiceKeyMode: String,
+        simulateFnTap: Bool,
+        customMappingEnabled: Bool
+    ) throws -> Int {
+        try VoiceKeyMapper.applyVoiceKeyMapping(
+            vendorID: vendorID,
+            productID: productID,
+            voiceKeyMode: voiceKeyMode,
+            simulateFnTap: simulateFnTap,
+            customMappingEnabled: customMappingEnabled
+        )
+    }
+
+    func clearVoiceKeyMapping(vendorID: Int, productID: Int) throws {
+        try VoiceKeyMapper.clearVoiceKeyMapping(vendorID: vendorID, productID: productID)
+    }
+
     func sendKeyStroke(stroke: KeyStroke) throws {
-        throw NativeError.unsupported
+        try InputInjector.sendKeyStroke(stroke: stroke)
     }
+
     func sendVoiceKey(mode: String, down: Bool) throws {
-        throw NativeError.unsupported
+        try InputInjector.sendVoiceKey(mode: mode, down: down)
     }
+
     func sendMediaKey(kind: String) throws {
-        throw NativeError.unsupported
+        try InputInjector.sendMediaKey(kind: kind)
     }
+
     func moveMouse(dx: Int, dy: Int) throws {
-        throw NativeError.unsupported
+        try InputInjector.moveMouse(dx: dx, dy: dy)
     }
+
     func clickMouse() throws {
-        throw NativeError.unsupported
+        try InputInjector.clickMouse()
     }
+
     func scrollWheel(dy: Int) throws {
-        throw NativeError.unsupported
+        try InputInjector.scrollWheel(dy: dy)
     }
+
     func checkPermissions() -> PermissionStatus {
-        PermissionStatus(bluetooth: "unknown", inputMonitoring: "unknown", accessibility: "unknown")
+        PermissionsManager.checkPermissions()
     }
+
     func openSystemSettings(pane: String) throws {
-        throw NativeError.unsupported
+        try PermissionsManager.openSystemSettings(pane: pane)
     }
 }

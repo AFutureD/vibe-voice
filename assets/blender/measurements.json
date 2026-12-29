@@ -1,0 +1,227 @@
+{
+  "source_front": "/Users/huanan/Downloads/D5AEE02AB01C470A83B30E0A5F48F73A.png",
+  "source_persp": "/Users/huanan/Downloads/202604011821_2f639b5b169fc0afc6fd1dc8af458359.jpg",
+  "image_size": {
+    "width": 800,
+    "height": 800
+  },
+  "body": {
+    "x0": 328,
+    "y0": 114,
+    "x1": 472,
+    "y1": 685,
+    "width_px": 145,
+    "height_px": 572,
+    "cx_px": 400.0,
+    "cy_px": 399.5,
+    "aspect_h_over_w": 3.944828
+  },
+  "buttons": {
+    "power": {
+      "cx_px": 362.5,
+      "cy_px": 152.5,
+      "r_px": 15.75,
+      "r_outer_gap_px": 16.5,
+      "cx_norm": 0.237931,
+      "cy_norm": 0.067308,
+      "r_norm_w": 0.108621,
+      "icon_bbox": {
+        "x0": 349,
+        "y0": 139,
+        "x1": 375,
+        "y1": 165,
+        "w": 27,
+        "h": 27
+      }
+    },
+    "voice": {
+      "cx_px": 437.0,
+      "cy_px": 152.5,
+      "r_px": 16.0,
+      "r_outer_gap_px": 16.5,
+      "cx_norm": 0.751724,
+      "cy_norm": 0.067308,
+      "r_norm_w": 0.110345,
+      "icon_bbox": {
+        "x0": 424,
+        "y0": 139,
+        "x1": 450,
+        "y1": 165,
+        "w": 27,
+        "h": 27
+      }
+    },
+    "dpad": {
+      "cx_px": 400.0,
+      "cy_px": 243.0,
+      "r_outer_px": 59.5,
+      "r_inner_groove_px": 31.5,
+      "r_microdot_px": 53.75,
+      "cx_norm": 0.496552,
+      "cy_norm": 0.225524,
+      "r_outer_norm_w": 0.410345,
+      "r_inner_norm_w": 0.217241,
+      "r_microdot_norm_w": 0.37069
+    },
+    "back": {
+      "cx_px": 370.0,
+      "cy_px": 332.5,
+      "r_px": 23.75,
+      "cx_norm": 0.289655,
+      "cy_norm": 0.381993,
+      "r_norm_w": 0.163793,
+      "icon_bbox": {
+        "x0": 365,
+        "y0": 327,
+        "x1": 371,
+        "y1": 338,
+        "w": 7,
+        "h": 12,
+        "cx": 368.0,
+        "cy": 332.5
+      }
+    },
+    "home": {
+      "cx_px": 370.0,
+      "cy_px": 387.0,
+      "r_px": 23.5,
+      "cx_norm": 0.289655,
+      "cy_norm": 0.477273,
+      "r_norm_w": 0.162069,
+      "icon_bbox": {
+        "x0": 365,
+        "y0": 381,
+        "x1": 374,
+        "y1": 392,
+        "w": 10,
+        "h": 12,
+        "cx": 369.5,
+        "cy": 386.5
+      }
+    },
+    "menu": {
+      "cx_px": 370.0,
+      "cy_px": 442.0,
+      "r_px": 23.5,
+      "cx_norm": 0.289655,
+      "cy_norm": 0.573427,
+      "r_norm_w": 0.162069,
+      "icon_bbox": {
+        "x0": 365,
+        "y0": 438,
+        "x1": 375,
+        "y1": 447,
+        "w": 11,
+        "h": 10,
+        "cx": 370.0,
+        "cy": 442.5
+      }
+    },
+    "tv": {
+      "cx_px": 430.0,
+      "cy_px": 442.0,
+      "r_px": 23.5,
+      "cx_norm": 0.703448,
+      "cy_norm": 0.573427,
+      "r_norm_w": 0.162069,
+      "icon_bbox": {
+        "x0": 423,
+        "y0": 436,
+        "x1": 437,
+        "y1": 449,
+        "w": 15,
+        "h": 14,
+        "cx": 430.0,
+        "cy": 442.5
+      }
+    },
+    "volume": {
+      "x0": 407,
+      "y0": 309,
+      "x1": 453,
+      "y1": 410,
+      "cx_px": 430.0,
+      "r_px": 23.5,
+      "y_top_center_px": 332.5,
+      "y_bot_center_px": 386.5,
+      "plus_icon": {
+        "x0": 425,
+        "y0": 327,
+        "x1": 435,
+        "y1": 337,
+        "w": 11,
+        "h": 11,
+        "cx": 430.0,
+        "cy": 332.0
+      },
+      "minus_icon": {
+        "x0": 425,
+        "y0": 387,
+        "x1": 435,
+        "y1": 388,
+        "w": 11,
+        "h": 2,
+        "cx": 430.0,
+        "cy": 387.5
+      },
+      "cx_norm": 0.703448,
+      "r_norm_w": 0.162069,
+      "y_top_norm": 0.340909,
+      "y_bot_norm": 0.517483,
+      "y_top_center_norm": 0.381993,
+      "y_bot_center_norm": 0.476399
+    }
+  },
+  "markings": {
+    "nfc": {
+      "x0": 394,
+      "y0": 535,
+      "x1": 405,
+      "y1": 547,
+      "w": 12,
+      "h": 13,
+      "cx": 399.5,
+      "cy": 541.0,
+      "cx_norm": 0.493103,
+      "cy_norm": 0.746503,
+      "w_norm_w": 0.082759,
+      "h_norm_h": 0.022727
+    },
+    "xiaomi": {
+      "x0": 376,
+      "y0": 635,
+      "x1": 424,
+      "y1": 643,
+      "w": 49,
+      "h": 9,
+      "cx": 400.0,
+      "cy": 639.0,
+      "cx_norm": 0.496552,
+      "cy_norm": 0.917832,
+      "w_norm_w": 0.337931,
+      "h_norm_h": 0.015734
+    }
+  },
+  "perspective_endcap": {
+    "endcap_len_px": 172.6,
+    "endcap_thick_px": 44.55,
+    "thick_to_len_ratio": 0.2581,
+    "usbc": {
+      "len_px": 170.55,
+      "thick_px": 42.01,
+      "len_ratio_to_endcap": 0.9881,
+      "thick_ratio_to_endcap": 0.943,
+      "offset_maj_ratio": -0.031,
+      "offset_min_ratio": -0.0753
+    },
+    "led": {
+      "pixel_count": 166,
+      "center_px": [
+        265.77,
+        511.82
+      ],
+      "offset_maj_ratio": -0.172,
+      "offset_min_ratio": -0.0826
+    }
+  }
+}

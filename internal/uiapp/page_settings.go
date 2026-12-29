@@ -1,0 +1,632 @@
+package uiapp
+
+import (
+	"fmt"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"xiaomi-remote/internal/atvv"
+	"xiaomi-remote/internal/bridge"
+	"xiaomi-remote/internal/store"
+)
+
+type keyedLogEntry struct {
+	Key   string
+	Entry bridge.LogEntry
+}
+
+func (a *App) pageSettings(c *ui.Context) {
+	ui.Column().Style(stPageContainer).Children(func() {
+		a.pageHeader(
+			"Settings & Logs",
+			"设置与日志",
+			nil,
+		)
+
+		// Section 1: Permissions — Canvas header (+ refresh icon) -> ONE hairline-divided grouped list
+		ui.Column().Style(stSection).Children(func() {
+			ui.Row().Style(stSectionHeaderRow).Children(func() {
+				ui.Text(a.t("Permissions", "权限")).Style(stCanvasSectionTitle)
+				iconActionButton(kubaiRotateCw, 13, s.Palette.TextMuted, a.t("Refresh", "刷新"), func() {
+					if a.ctrl != nil {
+						a.ctrl.RefreshPermissions()
+						c.Toast(tr(a.langPeek(), "Refreshed permissions", "已刷新权限状态"))
+					}
+				})
+			})
+
+			ui.Column().Style(stSurfaceGroup).Children(func() {
+				a.permissionRow(c,
+					"Bluetooth", "蓝牙",
+					"bluetooth",
+					func(snap bridge.Snapshot) string { return snap.Permissions.Bluetooth },
+				)
+				insetDivider(14)
+				a.permissionRow(c,
+					"Input Monitoring", "输入监控",
+					"input_monitoring",
+					func(snap bridge.Snapshot) string { return snap.Permissions.InputMonitoring },
+				)
+				insetDivider(14)
+				a.permissionRow(c,
+					"Accessibility", "辅助功能",
+					"accessibility",
+					func(snap bridge.Snapshot) string { return snap.Permissions.Accessibility },
+				)
+			})
+		})
+
+		// Section 2: General — ONE unified hairline-divided macOS Settings group
+		// merging Language, Configuration Backup, and collapsible Hardware & Audio Diagnostics!
+		ui.Column().Style(stSection).Children(func() {
+			ui.Text(a.t("General", "通用")).Style(stCanvasSectionTitle, s.Padding(0, 2))
+
+			ui.Column().Style(stSurfaceGroup).Children(func() {
+				// Row 1: Language
+				ui.Row().Style(s.Width(s.Fill), s.Padding(11, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						kIcon(kubaiLanguages, 15, s.Palette.TextMuted)
+						ui.Text(a.t("Language", "界面语言")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+					})
+
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						a.langChoiceChip("system", "System", "跟随系统")
+						a.langChoiceChip("zh-Hans", "简体中文", "简体中文")
+						a.langChoiceChip("en", "English", "English")
+					})
+				})
+
+				insetDivider(14)
+
+				// Row 2: Configuration Backup (+ inline collapsible JSON paste area)
+				ui.Column().Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							kIcon(kubaiDownload, 15, s.Palette.TextMuted)
+							ui.Text(a.t("Configuration Backup", "配置备份")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+						})
+
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.ButtonBase().
+								Label(a.t("Export JSON", "导出 JSON")).
+								Style(stActionChipBtn).
+								OnClick(func() {
+									if a.ctrl == nil {
+										return
+									}
+									raw, err := a.ctrl.ExportConfig()
+									if err != nil {
+										a.setImportFeedback(true, err.Error(), err.Error())
+										return
+									}
+									txt := string(raw)
+									a.importJSON.Set(txt)
+									c.WriteClipboard(txt)
+									enMsg := "Exported JSON to clipboard"
+									zhMsg := "已导出 JSON 到剪贴板"
+									a.setImportFeedback(false, enMsg, zhMsg)
+									c.Toast(tr(a.langPeek(), enMsg, zhMsg))
+								}).
+								Children(func() {
+									kIcon(kubaiExport, 13, s.Palette.TextMuted)
+									ui.Text(a.t("Export JSON", "导出 JSON")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+								})
+
+							ui.ButtonBase().
+								Label(a.t("Import JSON", "导入 JSON")).
+								Style(stActionChipBtn).
+								OnClick(func() {
+									a.importExpanded.Set(!a.importExpanded.Peek())
+								}).
+								Children(func() {
+									kIcon(kubaiImport, 13, s.Palette.TextMuted)
+									ui.Text(a.t("Import JSON", "导入 JSON")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+								})
+						})
+					})
+
+					ui.Show(func() bool {
+						return a.importExpanded.Get()
+					}, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+							ui.TextArea(a.importJSON).
+								Lines(4, 6).
+								Placeholder(a.t("JSON…", "粘贴 JSON…")).
+								Style(s.Width(s.Fill), s.Font("Menlo"), s.FontSize(11.5))
+
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+								ui.ButtonBase().
+									Label(a.t("Paste", "粘贴")).
+									Style(stActionChipBtn).
+									OnClick(func() {
+										clip := c.Clipboard().Text()
+										if strings.TrimSpace(clip) == "" {
+											c.Toast(tr(a.langPeek(), "Clipboard empty", "剪贴板为空"))
+											return
+										}
+										a.importJSON.Set(clip)
+									}).
+									Children(func() {
+										kIcon(kubaiClipboardPaste, 13, s.Palette.TextMuted)
+										ui.Text(a.t("Paste", "粘贴")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+									})
+
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Button(a.t("Cancel", "取消")).OnClick(func() {
+										a.importExpanded.Set(false)
+									})
+
+									ui.PrimaryButton(a.t("Apply", "确认导入")).OnClick(func() {
+										if a.ctrl == nil {
+											return
+										}
+										raw := strings.TrimSpace(a.importJSON.Peek())
+										if raw == "" {
+											a.setImportFeedback(true, "Empty JSON", "JSON 为空")
+											return
+										}
+										rep, err := a.ctrl.ImportConfig([]byte(raw))
+										if err != nil {
+											a.setImportFeedback(true, err.Error(), err.Error())
+											return
+										}
+										enSummary := fmt.Sprintf("Imported %d fields (%d rejected)", len(rep.ImportedFields), len(rep.Rejected))
+										zhSummary := fmt.Sprintf("已导入 %d 项配置（拒绝 %d 项）", len(rep.ImportedFields), len(rep.Rejected))
+										if len(rep.Rejected) > 0 {
+											extra := " · " + strings.Join(rep.Rejected, "; ")
+											enSummary += extra
+											zhSummary += extra
+										}
+										a.setImportFeedback(false, enSummary, zhSummary)
+										a.importExpanded.Set(false)
+										c.Toast(tr(a.langPeek(), "Configuration imported", "配置已导入"))
+									})
+								})
+							})
+						})
+					})
+
+					ui.Show(func() bool {
+						return a.importFeedbackEN.Get() != "" || a.importFeedbackZH.Get() != ""
+					}, func() {
+						ui.Text(func() string {
+							return tr(a.lang(), a.importFeedbackEN.Get(), a.importFeedbackZH.Get())
+						}).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.TextColor(func() s.Color {
+								if a.importIsError.Get() {
+									return colorDangerFg
+								}
+								return colorSuccessFg
+							}),
+						)
+					})
+				})
+
+				insetDivider(14)
+
+				// Row 3: Collapsible Hardware & Audio Diagnostics (inside the unified General group!)
+				a.hardwareDiagnosticsRow(c)
+			})
+		})
+
+		// Section 3: Runtime Logs — Canvas header (+ count + copy/clear) -> ONE clean white log surface
+		ui.Column().Style(stSection).Children(func() {
+			ui.Row().Style(stSectionHeaderRow, s.Wrap(true)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(a.t("Runtime Logs", "运行日志")).Style(stCanvasSectionTitle)
+					ui.Text(func() string {
+						return fmt.Sprintf("%d", len(a.snap.Get().Logs))
+					}).Style(stPillMuted, s.Font("Menlo"))
+				})
+
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					iconActionButton(kubaiCopy, 13, s.Palette.TextMuted, a.t("Copy", "复制"), func() {
+						logs := a.snap.Peek().Logs
+						var sb strings.Builder
+						for _, entry := range logs {
+							fmt.Fprintf(&sb, "%s [%s] [%s] %s\n",
+								entry.Timestamp.Local().Format("15:04:05"),
+								strings.ToUpper(entry.Level),
+								entry.Category,
+								entry.Message,
+							)
+						}
+						c.WriteClipboard(sb.String())
+						c.Toast(tr(a.langPeek(), "Copied logs", "已复制日志"))
+					})
+
+					iconDangerButton(kubaiTrash, 13, colorDangerFg, a.t("Clear", "清空"), func() {
+						if a.ctrl != nil {
+							a.ctrl.ClearLogs()
+						}
+					})
+				})
+			})
+
+			ui.Show(func() bool {
+				return len(a.snap.Get().Logs) > 0
+			}, func() {
+				ui.ScrollView().Style(
+					s.Width(s.Fill),
+					s.MaxHeight(260),
+					s.Radius(12),
+					s.Background(colorCardBg),
+					s.BorderWidth(1),
+					s.BorderColor(colorHairline),
+				).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(4)).Children(func() {
+						ui.For(func() []keyedLogEntry {
+							logs := a.snap.Get().Logs
+							out := make([]keyedLogEntry, len(logs))
+							seen := make(map[string]int, len(logs))
+							// Display newest entries first so latest BLE/audio/settings events are immediately visible.
+							for i := 0; i < len(logs); i++ {
+								e := logs[len(logs)-1-i]
+								base := fmt.Sprintf("%d-%s-%s", e.Timestamp.UnixNano(), e.Category, e.Message)
+								seen[base]++
+								out[i] = keyedLogEntry{
+									Key:   fmt.Sprintf("%s#%d", base, seen[base]),
+									Entry: e,
+								}
+							}
+							return out
+						}, func(row keyedLogEntry) string {
+							return row.Key
+						}, func(row keyedLogEntry) {
+							e := row.Entry
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Padding(4, 6)).Children(func() {
+								ui.Text(e.Timestamp.Local().Format("15:04:05")).Style(stMonoMuted, s.NoShrink(true))
+								ui.Text(strings.ToUpper(e.Level)).Style(logLevelPillStyle(e.Level), s.NoShrink(true))
+								ui.Text(e.Category).Style(stPillMuted, s.Font("Menlo"), s.NoShrink(true))
+								ui.Text(e.Message).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+							})
+						})
+					})
+				})
+			}, func() {
+				ui.Column().Style(stCard, s.Padding(16), s.Align(s.Center)).Children(func() {
+					ui.Text(a.t("No Logs", "暂无日志")).Style(stMutedText)
+				})
+			})
+		})
+
+		// Borderless quiet Credits footer directly on canvas
+		ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				kIcon(kubaiHeart, 12, colorMiOrange)
+				ui.Text(a.t("Credits", "致谢")).Style(stSmallMuted, s.FontWeight(s.Semibold))
+			})
+
+			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				a.creditLinkGhost(c, "Kubai Icons", "https://icons.kubai.design")
+				ui.Text("·").Style(stSmallMuted)
+				a.creditLinkGhost(c, "mygo.run", "https://mygo.run")
+				ui.Text("·").Style(stSmallMuted)
+				a.creditLinkGhost(c, "HD838A/remote-mic-app", "https://github.com/HD838A/remote-mic-app")
+			})
+		})
+	})
+}
+
+func (a *App) hardwareDiagnosticsRow(c *ui.Context) {
+	// Always reset holdTalkActive if the remote leaves PhaseReady while held.
+	ui.Watch(func() bridge.LifecyclePhase {
+		return a.snap.Get().Phase
+	}, func(p, _ bridge.LifecyclePhase) {
+		if p != bridge.PhaseReady && a.holdTalkActive.Peek() {
+			a.holdTalkActive.Set(false)
+		}
+	})
+
+	ui.Column().Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(12)).Children(func() {
+		ui.ButtonBase().
+			Label(a.t("Hardware & Audio Diagnostics", "硬件与音频调试")).
+			Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(8),
+				s.Cursor(s.CursorPointer),
+			).
+			OnClick(func() {
+				a.connAdvancedExpanded.Set(!a.connAdvancedExpanded.Peek())
+			}).
+			Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					kIcon(kubaiWrench, 15, s.Palette.TextMuted)
+					ui.Text(a.t("Hardware & Audio Diagnostics", "硬件与音频调试")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+				})
+				kReactiveIcon(func() *ui.SVG {
+					if a.connAdvancedExpanded.Get() {
+						return kubaiChevronUp
+					}
+					return kubaiChevronDown
+				}, 14, func() s.Color { return s.Palette.TextMuted })
+			})
+
+		ui.Show(func() bool {
+			return a.connAdvancedExpanded.Get()
+		}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				ui.Divider()
+
+				// Technical telemetry: ATVV Capabilities + Last Stop Reason (clean flat columns, no nested cards)
+				ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(2, s.Fr(1))), s.Gap(12)).Children(func() {
+					a.telemetryTile(
+						a.t("ATVV Audio Codec", "ATVV 语音能力"),
+						func() string {
+							dev := a.snap.Get().ConnectedDevice
+							if dev == nil {
+								return "16 kHz IMA-ADPCM • 120B"
+							}
+							rate := dev.Capabilities.SampleRate
+							if rate <= 0 {
+								rate = atvv.SampleRate16k
+							}
+							frame := dev.Capabilities.FrameSize
+							if frame <= 0 {
+								frame = atvv.DefaultFrameSize
+							}
+							return fmt.Sprintf("%d kHz IMA-ADPCM • %dB", rate/1000, frame)
+						},
+					)
+					a.telemetryTile(
+						a.t("Last Stop Reason", "上次停止原因"),
+						func() string {
+							return formatStopReason(a.lang(), a.snap.Get().LastStopReason)
+						},
+					)
+				})
+
+				// Audio Engine Stats inline bar
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text(func() string {
+						st := a.snap.Get().AudioStats
+						lang := a.lang()
+						state := tr(lang, "Stopped", "已停止")
+						if st.Running {
+							state = tr(lang, "Running", "运行中")
+						}
+						return fmt.Sprintf("%s: %s", tr(lang, "Engine", "音频引擎"), state)
+					}).Style(stMonoMuted)
+
+					ui.Text(func() string {
+						st := a.snap.Get().AudioStats
+						return fmt.Sprintf("%s: %d  •  %s: %d",
+							tr(a.lang(), "Samples", "已写采样"), st.WrittenSamples,
+							tr(a.lang(), "Clipped", "削波采样"), st.ClippedSamples,
+						)
+					}).Style(stMonoMuted)
+				})
+
+				// Debug voice triggers: Hold to Talk, Open/Close Mic, Play 440 Hz Test Tone
+				ui.Row().Style(stWrapRow).Children(func() {
+					ui.ButtonBase().
+						Style(
+							stChip,
+							s.Padding(6, 12),
+							s.When(func() bool {
+								return a.holdTalkActive.Get() || a.snap.Get().VoiceStreaming
+							}, s.Of(s.Background(colorMiOrange), s.BorderColor(colorMiOrange), s.TextColor(s.Hex("#FFFFFF")))),
+						).
+						Disabled(func() bool {
+							return a.snap.Get().Phase != bridge.PhaseReady
+						}).
+						OnPointer(func(ev ui.PointerEvent) {
+							switch ev.Kind {
+							case ui.PointerPress:
+								if a.ctrl == nil || a.snap.Peek().Phase != bridge.PhaseReady {
+									return
+								}
+								a.holdTalkActive.Set(true)
+								if err := a.ctrl.RequestMicOpen(); err != nil {
+									a.holdTalkActive.Set(false)
+									c.Toast(err.Error())
+								}
+							case ui.PointerRelease, ui.PointerCancel:
+								wasActive := a.holdTalkActive.Peek()
+								if wasActive {
+									a.holdTalkActive.Set(false)
+								}
+								if wasActive && a.ctrl != nil && a.snap.Peek().Phase == bridge.PhaseReady {
+									_ = a.ctrl.RequestMicClose()
+								}
+							}
+						}).
+						Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								kDynIcon(kubaiMic, 13, func() s.Color {
+									if a.holdTalkActive.Get() || a.snap.Get().VoiceStreaming {
+										return s.Hex("#FFFFFF")
+									}
+									return s.Palette.Text
+								})
+								ui.Text(a.t("Hold to Talk", "按住说话")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold))
+							})
+						})
+
+					ui.ButtonBase().
+						Label(func() string {
+							lang := a.lang()
+							if a.snap.Get().VoiceStreaming {
+								return tr(lang, "Close Mic", "关闭麦克风")
+							}
+							return tr(lang, "Open Mic", "打开麦克风")
+						}).
+						Style(stActionChipBtn).
+						Disabled(func() bool {
+							return a.snap.Get().Phase != bridge.PhaseReady
+						}).
+						OnClick(func() {
+							if a.ctrl == nil {
+								return
+							}
+							if a.snap.Peek().VoiceStreaming {
+								if err := a.ctrl.RequestMicClose(); err != nil {
+									c.Toast(err.Error())
+								}
+							} else {
+								if err := a.ctrl.RequestMicOpen(); err != nil {
+									c.Toast(err.Error())
+								}
+							}
+						}).
+						Children(func() {
+							kReactiveIcon(func() *ui.SVG {
+								if a.snap.Get().VoiceStreaming {
+									return kubaiMicOff
+								}
+								return kubaiMic
+							}, 13, func() s.Color { return s.Palette.TextMuted })
+							ui.Text(func() string {
+								lang := a.lang()
+								if a.snap.Get().VoiceStreaming {
+									return tr(lang, "Close Mic", "关闭麦克风")
+								}
+								return tr(lang, "Open Mic", "打开麦克风")
+							}).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+						})
+
+					ui.ButtonBase().
+						Label(a.t("Play 440 Hz Test Tone", "播放 440 Hz 测试音")).
+						Style(stActionChipBtn).
+						Disabled(func() bool {
+							snap := a.snap.Get()
+							return snap.VoiceStreaming || snap.Settings.OutputDeviceUID == ""
+						}).
+						OnClick(func() {
+							if a.ctrl == nil {
+								return
+							}
+							if err := a.ctrl.PlayTestTone(); err != nil {
+								c.Toast(err.Error())
+							} else {
+								c.Toast(tr(a.langPeek(), "Played 440 Hz test tone", "已播放 440 Hz 测试音"))
+							}
+						}).
+						Children(func() {
+							kIcon(kubaiVolume2, 13, s.Palette.TextMuted)
+							ui.Text(a.t("Play 440 Hz Test Tone", "440 Hz 测试音")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+						})
+				})
+
+				// Waveform monitor preview inside diagnostics
+				a.liveWaveformBox()
+			})
+		})
+	})
+}
+
+func (a *App) creditLinkGhost(c *ui.Context, label, url string) {
+	ui.ButtonBase().
+		Label(label).
+		Tooltip(url).
+		Style(stLinkGhost).
+		OnClick(func() {
+			c.OpenURL(url)
+		}).
+		Children(func() {
+			ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+			kIcon(kubaiArrowUpRight, 11, s.Palette.TextMuted)
+		})
+}
+
+func (a *App) permissionRow(
+	c *ui.Context,
+	titleEN, titleZH, pane string,
+	statusFn func(bridge.Snapshot) string,
+) {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(11, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+			kReactiveIcon(func() *ui.SVG {
+				if isPermissionGranted(statusFn(a.snap.Get())) {
+					return kubaiCircleCheck
+				}
+				return kubaiTriangleAlert
+			}, 15, func() s.Color {
+				switch strings.ToLower(strings.TrimSpace(statusFn(a.snap.Get()))) {
+				case "granted":
+					return colorSuccessFg
+				case "denied", "restricted":
+					return colorDangerFg
+				case "not_determined":
+					return colorWarnFg
+				default:
+					return s.Palette.TextMuted
+				}
+			})
+
+			ui.Text(a.t(titleEN, titleZH)).Style(s.FontSize(13), s.FontWeight(s.Medium))
+			ui.Text(func() string {
+				return formatPermission(a.lang(), statusFn(a.snap.Get()))
+			}).Style(
+				stPillBase,
+				s.Background(func() s.Color {
+					switch strings.ToLower(strings.TrimSpace(statusFn(a.snap.Get()))) {
+					case "granted":
+						return colorSuccessBg
+					case "denied", "restricted":
+						return colorDangerBg
+					case "not_determined":
+						return colorWarnBg
+					default:
+						return colorMutedBg
+					}
+				}),
+				s.TextColor(func() s.Color {
+					switch strings.ToLower(strings.TrimSpace(statusFn(a.snap.Get()))) {
+					case "granted":
+						return colorSuccessFg
+					case "denied", "restricted":
+						return colorDangerFg
+					case "not_determined":
+						return colorWarnFg
+					default:
+						return s.Palette.TextMuted
+					}
+				}),
+			)
+		})
+
+		iconActionButton(kubaiExternalLink, 14, s.Palette.TextMuted, a.t("Open Settings", "打开设置"), func() {
+			if a.ctrl != nil {
+				if err := a.ctrl.OpenSystemSettings(pane); err != nil {
+					c.Toast(err.Error())
+				}
+			}
+		})
+	})
+}
+
+func (a *App) langChoiceChip(code, labelEN, labelZH string) {
+	active := func() bool {
+		return a.snap.Get().Settings.Language == code
+	}
+	ui.ButtonBase().
+		Style(stChip, s.When(active, stChipActive)).
+		OnClick(func() {
+			if a.ctrl != nil {
+				a.ctrl.UpdateSettings(func(cfg *store.Settings) {
+					cfg.Language = code
+				})
+			}
+		}).
+		Children(func() {
+			ui.Text(a.t(labelEN, labelZH)).Style(s.FontSize(12))
+		})
+}
+
+func logLevelPillStyle(level string) s.Attr {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "error":
+		return stPillDanger
+	case "warn":
+		return stPillWarn
+	default:
+		return stPillAccent
+	}
+}

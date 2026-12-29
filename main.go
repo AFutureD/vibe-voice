@@ -1,49 +1,158 @@
 package main
 
 import (
+	"fmt"
 	"log"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"xiaomi-remote/internal/bridge"
+	"xiaomi-remote/internal/store"
+	"xiaomi-remote/internal/uiapp"
+	"xiaomi-remote/modules/ble"
+	"xiaomi-remote/modules/macos"
 )
 
-type app struct {
-	status *ui.Signal[string]
-}
+func buildRuntime() (*bridge.Controller, *uiapp.App) {
+	var initWarnings []string
 
-func newApp() *app {
-	return &app{
-		status: ui.NewSignal("Ready to connect Xiaomi Bluetooth Remote"),
+	bleMgr, err := ble.NewManager()
+	if err != nil {
+		initWarnings = append(initWarnings, fmt.Sprintf("Bluetooth module unavailable: %v", err))
 	}
-}
 
-var (
-	pageStyle  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24))
-	titleStyle = s.Of(s.FontSize(24), s.FontWeight(s.Bold))
-	mutedStyle = s.TextColor(s.Palette.TextMuted)
-)
+	host, err := macos.NewHost()
+	if err != nil {
+		initWarnings = append(initWarnings, fmt.Sprintf("macOS host module unavailable: %v", err))
+	}
 
-func (a *app) view() {
-	ui.Column().Style(pageStyle).Children(func() {
-		ui.Text("Xiaomi Remote").Style(titleStyle)
-		ui.Text(a.status).Style(mutedStyle)
-	})
+	st, err := store.Open("")
+	if err != nil {
+		initWarnings = append(initWarnings, fmt.Sprintf("Persistent store unavailable: %v", err))
+	}
+
+	ctrl := bridge.NewController(bleMgr, host, st)
+	app := uiapp.New(ctrl, strings.Join(initWarnings, " | "))
+	return ctrl, app
 }
 
 func main() {
-	a := newApp()
-	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Xiaomi Remote",
-			Width:     960,
-			Height:    680,
-			MinWidth:  640,
-			MinHeight: 480,
-			StateKey:  "main",
-			Content:   ui.View(a.view),
+	// Keep Go heap compact for a long-lived menu bar utility app without sacrificing latency.
+	debug.SetGCPercent(50)
+
+	ctrl, app := buildRuntime()
+	defer ctrl.Close()
+
+	mygo.App.SetName("Xiaomi Remote")
+
+	var (
+		quitting atomic.Bool
+		mainWin  *mygo.Window
+		trayMgr  *trayManager
+	)
+
+	showMainWindow := func() {
+		mygo.RunOnMain(func() {
+			if mainWin == nil {
+				return
+			}
+			if runtime.GOOS == "darwin" {
+				mygo.App.Dock.Show()
+			}
+			mygo.App.Show()
+			if mainWin.IsMinimized() {
+				mainWin.Restore()
+			}
+			mainWin.Show()
+			mainWin.Focus()
+			mygo.App.Focus()
 		})
+	}
+
+	requestQuit := func() {
+		quitting.Store(true)
+		if trayMgr != nil {
+			trayMgr.Stop()
+		}
+		ctrl.Close()
+		mygo.App.Quit()
+	}
+
+	// Keep the app alive in the macOS menu bar when windows are hidden/closed.
+	mygo.App.OnWindowAllClosed(func() {})
+
+	// Handle Cmd+Q and macOS logout/shutdown cleanly: allow window close and restore UserKeyMapping.
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		quitting.Store(true)
+		if trayMgr != nil {
+			trayMgr.Stop()
+		}
+		ctrl.Close()
 	})
+
+	mygo.App.OnQuitCanceled(func() {
+		quitting.Store(false)
+	})
+
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		if trayMgr != nil {
+			trayMgr.Destroy()
+		}
+		ctrl.Close()
+	})
+
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if mainWin == nil {
+			return
+		}
+		if !hasVisibleWindows || !mainWin.IsVisible() {
+			showMainWindow()
+		} else {
+			mainWin.Focus()
+		}
+	})
+
+	mygo.App.WhenReady(func() {
+		ctrl.Start()
+
+		mainWin = mygo.NewWindow(mygo.WindowOptions{
+			Title:     "Xiaomi Remote",
+			Width:     1060,
+			Height:    760,
+			MinWidth:  900,
+			MinHeight: 620,
+			StateKey:  "main",
+			Content:   ui.View(app.View),
+		})
+
+		mainWin.OnClose(func(e *mygo.CloseEvent) {
+			if quitting.Load() || e.Quitting {
+				return
+			}
+			// Hide to the macOS menu bar without stopping BLE voice bridge, CoreAudio, or HID mapping.
+			e.PreventDefault()
+			mainWin.Hide()
+			if runtime.GOOS == "darwin" {
+				mygo.App.Dock.Hide()
+			}
+			go func() {
+				runtime.GC()
+				debug.FreeOSMemory()
+			}()
+		})
+
+		var err error
+		trayMgr, err = newTrayManager(ctrl, showMainWindow, requestQuit)
+		if err != nil {
+			log.Printf("menu bar tray unavailable: %v", err)
+		}
+	})
+
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
