@@ -81,7 +81,9 @@ CGO_ENABLED=0 go test -race ./...
 
 ## Release & Auto-Updates
 
-Tagged releases (`v*`) are built, signed, notarized, and auto-published for **Apple Silicon macOS (`darwin/arm64`)** via [`.github/workflows/release.yml`](.github/workflows/release.yml). Each release uploads a notarized `.dmg`, an Ed25519-signed update archive (`.tar.gz`), delta patches (`.delta`), `SHA256SUMS`, and `update-darwin-arm64.json` so installed apps update automatically.
+Tagged releases (`v*`) are built, signed, notarized, and auto-published for **Apple Silicon macOS (`darwin/arm64`)** via [`.github/workflows/release.yml`](.github/workflows/release.yml). Each release uploads a notarized `.dmg`, an Ed25519-signed update archive (`.tar.gz`), delta patches (`.delta`), `SHA256SUMS`, `install.sh`, and `update-darwin-arm64.json` so installed apps update automatically.
+
+For the complete release runbook (one-time GitHub Secrets setup, Standard/Prerelease workflow, CI pipeline breakdown, artifact verification, local signed builds, and troubleshooting), see **[Docs/release.md](Docs/release.md)**.
 
 ### Required GitHub Secrets
 
