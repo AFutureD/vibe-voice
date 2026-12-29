@@ -14,12 +14,14 @@ import (
 
 	"xiaomi-remote/internal/atvv"
 	"xiaomi-remote/internal/bridge"
+	"xiaomi-remote/modules/stage3d"
 )
 
-// Page identifies one of the 6 primary application pages.
+// Page identifies one of the application views.
 type Page string
 
 const (
+	PageHome       Page = "home"
 	PageConnection Page = "connection"
 	PageMapping    Page = "mapping"
 	PageVoice      Page = "voice"
@@ -94,6 +96,10 @@ type App struct {
 	initErr string
 	updates *UpdateHooks
 
+	stage3dMu      sync.Mutex
+	stage3dFactory Stage3DFactory
+	stage3dCtrl    *Stage3DController
+
 	// Reactive signals (mutated only on UI thread via handlers or c.Post).
 	snap                 *ui.Signal[bridge.Snapshot]
 	updateState          *ui.Signal[updateState]
@@ -108,6 +114,9 @@ type App struct {
 	importFeedbackZH     *ui.Signal[string]
 	importIsError        *ui.Signal[bool]
 	holdTalkActive       *ui.Signal[bool]
+	previewUnpaired      *ui.Signal[bool]
+	previewVoiceWaveform *ui.Signal[bool]
+	previewVoiceStarted  time.Time
 
 	sysLocale string
 }
@@ -130,7 +139,7 @@ func New(ctrl *bridge.Controller, initErr string) *App {
 		initErr:              initErr,
 		snap:                 ui.NewSignalFunc(initial, nil),
 		updateState:          ui.NewSignalFunc(updateState{}, updateStateEqual),
-		page:                 ui.NewSignal(PageConnection),
+		page:                 ui.NewSignal(PageHome),
 		selectedButton:       ui.NewSignal(atvv.ButtonPower),
 		speedExpanded:        ui.NewSignal(false),
 		connAdvancedExpanded: ui.NewSignal(false),
@@ -141,6 +150,61 @@ func New(ctrl *bridge.Controller, initErr string) *App {
 		importFeedbackZH:     ui.NewSignal(""),
 		importIsError:        ui.NewSignal(false),
 		holdTalkActive:       ui.NewSignal(false),
+		previewUnpaired:      ui.NewSignal(false),
+		previewVoiceWaveform: ui.NewSignal(false),
+	}
+}
+
+// SetStage3DFactory injects the native 3D Metal stage constructor (e.g. stage3d.NewStage).
+// Leaving it nil (such as in headless tests) gracefully falls back to the embedded 2D render.
+func (a *App) SetStage3DFactory(factory func() (stage3d.Stage, error)) *App {
+	a.stage3dMu.Lock()
+	a.stage3dFactory = factory
+	if a.stage3dCtrl != nil {
+		_ = a.stage3dCtrl.Close()
+		a.stage3dCtrl = nil
+	}
+	a.stage3dMu.Unlock()
+	return a
+}
+
+// Close releases any native GPU 3D stage resources owned by App. Safe to call multiple times.
+func (a *App) Close() error {
+	a.stage3dMu.Lock()
+	ctrl := a.stage3dCtrl
+	a.stage3dCtrl = nil
+	a.stage3dMu.Unlock()
+	if ctrl != nil {
+		return ctrl.Close()
+	}
+	return nil
+}
+
+func (a *App) stage3D() *Stage3DController {
+	a.stage3dMu.Lock()
+	defer a.stage3dMu.Unlock()
+	if a.stage3dCtrl == nil {
+		a.stage3dCtrl = NewStage3DController(a.stage3dFactory)
+	}
+	return a.stage3dCtrl
+}
+
+// SetPreviewUnpaired toggles the diagnostic Unpaired Pairing Guidance preview on the Home stage.
+func (a *App) SetPreviewUnpaired(on bool) {
+	a.previewUnpaired.Set(on)
+	if a.stage3dCtrl != nil {
+		a.stage3dCtrl.MarkDirty()
+	}
+}
+
+// SetPreviewVoiceWaveform toggles the diagnostic live Apple Voice Memos waveform preview.
+func (a *App) SetPreviewVoiceWaveform(on bool) {
+	if on {
+		a.previewVoiceStarted = time.Now()
+	}
+	a.previewVoiceWaveform.Set(on)
+	if a.stage3dCtrl != nil {
+		a.stage3dCtrl.MarkDirty()
 	}
 }
 
@@ -204,6 +268,7 @@ func (a *App) View() {
 	)
 	ui.OnCleanup(func() {
 		disposed.Store(true)
+		_ = a.Close()
 	})
 	if a.ctrl != nil {
 		hiddenReader := c.WindowHidden()
@@ -285,7 +350,7 @@ func (a *App) View() {
 	}
 
 	// Register ⌘1–⌘6 navigation shortcuts.
-	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.navigateTo(PageConnection) })
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.navigateTo(PageHome) })
 	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.navigateTo(PageMapping) })
 	ui.Shortcut(ui.Cmd, ui.Key3, func() { a.navigateTo(PageVoice) })
 	ui.Shortcut(ui.Cmd, ui.Key4, func() { a.navigateTo(PageRecordings) })
@@ -298,170 +363,219 @@ func (a *App) View() {
 	})
 
 	ui.Row().Style(stRootRow).Children(func() {
-		a.sidebarView()
+		a.sidebarView(c)
 		a.mainContentView(c)
 	})
 }
 
-func (a *App) sidebarView() {
+func (a *App) sidebarView(c *ui.Context) {
+	titleBar := c.TitleBar()
 	ui.Column().Style(stSidebar).Children(func() {
-		// App brand header
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 6, 8, 6)).Children(func() {
-			kColorIcon(kubaiColorBrandOrange, 20)
-			ui.Text("Xiaomi Remote").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-		})
-
-		// Live connection status & battery indicator box
-		ui.Column().Style(stSubCard, s.Padding(10), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Gap(7), s.Align(s.Center), s.MinWidth(0)).Children(func() {
-					ui.Box().Style(stDotBase, s.Background(func() s.Color {
-						snap := a.snap.Get()
-						switch snap.Phase {
-						case bridge.PhaseReady:
-							return colorSuccessFg
-						case bridge.PhaseScanning, bridge.PhaseConnecting, bridge.PhaseDiscovering, bridge.PhaseAwaitingCaps, bridge.PhaseWaitingReconnect:
-							return colorWarnFg
-						case bridge.PhaseBluetoothUnavailable:
-							return colorDangerFg
-						default:
-							if snap.LastError != "" {
-								return colorDangerFg
-							}
-							return s.Palette.TextMuted
-						}
-					}))
-					ui.Text(func() string {
-						return formatPhase(a.lang(), a.snap.Get().Phase)
-					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				})
-
-				ui.Show(func() bool {
-					return a.snap.Get().ConnectedDevice != nil
-				}, func() {
-					ui.Row().
-						Tooltip(func() string {
-							dev := a.snap.Get().ConnectedDevice
-							if dev == nil {
-								return ""
-							}
-							return formatPowerState(a.lang(), dev.PowerState)
-						}).
-						Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
-						Children(func() {
-							kReactiveIcon(func() *ui.SVG {
-								dev := a.snap.Get().ConnectedDevice
-								if dev == nil {
-									return kubaiBatteryEmpty
-								}
-								return batteryIconSVG(dev.BatteryLevel, dev.PowerState)
-							}, 14, func() s.Color {
-								dev := a.snap.Get().ConnectedDevice
-								if dev == nil {
-									return s.Palette.TextMuted
-								}
-								return batteryIconColor(dev.BatteryLevel, dev.PowerState)
-							})
-							ui.Text(func() string {
-								dev := a.snap.Get().ConnectedDevice
-								if dev == nil || dev.BatteryLevel < 0 {
-									return "—"
-								}
-								return fmt.Sprintf("%d%%", dev.BatteryLevel)
-							}).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-						})
-				})
-			})
-		})
-
-		ui.Divider()
-
-		// 6 Navigation Items (⌘1–⌘6 keyboard shortcuts remain active silently)
-		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Role(ui.RoleNavigation).Children(func() {
-			a.navItem(PageConnection, kubaiBluetooth, "Connection & Audio", "连接与音频")
-			a.navItem(PageMapping, kubaiGamepad, "Button Mapping", "按键映射")
-			a.navItem(PageVoice, kubaiAudioLines, "Voice Input", "语音输入")
-			a.navItem(PageRecordings, kubaiDisc, "Recordings", "本地录音")
-			a.navItem(PageStats, kubaiChartBar, "Statistics", "使用统计")
-			a.navItem(PageSettings, kubaiSettings, "Settings & Logs", "设置与日志")
-		})
-
-		ui.Spacer()
-
-		// Bottom Voice Status: crisp hairline divider + borderless quiet status row when idle
-		ui.Divider()
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(9),
-			s.Padding(8, 8),
-			s.Gap(3),
-			s.Background(func() s.Color {
-				snap := a.snap.Get()
-				switch snap.VoiceWarning {
-				case "critical":
-					return colorDangerBg
-				case "warning":
-					return colorWarnBg
-				default:
-					if snap.VoiceStreaming {
-						return colorMiOrangeSoft
-					}
-					return s.Transparent
-				}
+		// Draggable top titlebar clearance for macOS traffic lights (TitleBarHiddenInset).
+		// Sizes dynamically from c.TitleBar() with a 38 DIP floor so the traffic lights
+		// always sit comfortably above the brand header with generous breathing room.
+		ui.Box().DragWindow().Style(
+			stSidebarTitleBarDrag,
+			s.Height(func() float32 {
+				b := titleBar.Get()
+				h := max(b.Height, b.Bottom+12)
+				return max(h, 38)
 			}),
-		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
-					kDynIcon(kubaiMic, 13, func() s.Color {
-						snap := a.snap.Get()
-						switch snap.VoiceWarning {
-						case "critical":
-							return colorDangerFg
-						case "warning":
-							return colorWarnFg
-						default:
-							if snap.VoiceStreaming {
-								return colorMiOrange
+		)
+
+		ui.Column().Style(stSidebarBody).Children(func() {
+			// App brand header (non-interactive; also acts as a window drag handle).
+			ui.Row().DragWindow().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 6, 8, 6)).Children(func() {
+				kColorIcon(kubaiColorBrandOrange, 20)
+				ui.Text("Xiaomi Remote").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			})
+
+			// Interactive connection status & battery indicator card -> opens PageConnection
+			isConnActive := func() bool { return a.page.Get() == PageConnection }
+			ui.ButtonBase().
+				Label(a.t("Remote Connection", "遥控器连接")).
+				Tooltip(a.t("Remote Connection", "遥控器连接")).
+				Style(
+					stSidebarStatusCard,
+					s.When(func() bool { return !isConnActive() }, s.Hover(stSidebarStatusCardHover)),
+					s.Checked(stSidebarStatusCardActive),
+				).
+				Checked(isConnActive).
+				OnClick(func() { a.navigateTo(PageConnection) }).
+				Children(func() {
+					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Box().Style(stDotBase, s.Background(func() s.Color {
+							snap := a.snap.Get()
+							switch snap.Phase {
+							case bridge.PhaseReady:
+								return colorSuccessFg
+							case bridge.PhaseScanning, bridge.PhaseConnecting, bridge.PhaseDiscovering, bridge.PhaseAwaitingCaps, bridge.PhaseWaitingReconnect:
+								return colorWarnFg
+							case bridge.PhaseBluetoothUnavailable:
+								return colorDangerFg
+							default:
+								if snap.LastError != "" {
+									return colorDangerFg
+								}
+								return s.Palette.TextMuted
+							}
+						}))
+						ui.Text(func() string {
+							return formatPhase(a.lang(), a.snap.Get().Phase)
+						}).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Semibold),
+							s.MinWidth(0),
+							s.SingleLine(true),
+							s.TextColor(func() s.Color {
+								if isConnActive() {
+									return colorAccentFg
+								}
+								return s.Palette.Text
+							}),
+						)
+					})
+
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Show(func() bool {
+							return a.snap.Get().ConnectedDevice != nil
+						}, func() {
+							ui.Row().
+								Tooltip(func() string {
+									dev := a.snap.Get().ConnectedDevice
+									if dev == nil {
+										return ""
+									}
+									return formatPowerState(a.lang(), dev.PowerState)
+								}).
+								Style(s.Gap(3.5), s.Align(s.Center), s.NoShrink(true)).
+								Children(func() {
+									kReactiveIcon(func() *ui.SVG {
+										dev := a.snap.Get().ConnectedDevice
+										if dev == nil {
+											return kubaiBatteryEmpty
+										}
+										return batteryIconSVG(dev.BatteryLevel, dev.PowerState)
+									}, 14, func() s.Color {
+										dev := a.snap.Get().ConnectedDevice
+										if dev == nil {
+											return s.Palette.TextMuted
+										}
+										return batteryIconColor(dev.BatteryLevel, dev.PowerState)
+									})
+									ui.Text(func() string {
+										dev := a.snap.Get().ConnectedDevice
+										if dev == nil || dev.BatteryLevel < 0 {
+											return "—"
+										}
+										return fmt.Sprintf("%d%%", dev.BatteryLevel)
+									}).Style(
+										s.FontSize(11.5),
+										s.FontWeight(s.Semibold),
+										s.FontFeatures("tnum"),
+										s.TextColor(s.Palette.Text),
+									)
+								})
+						})
+
+						kDynIcon(kubaiChevronRight, 12, func() s.Color {
+							if isConnActive() {
+								return colorAccentFg
 							}
 							return s.Palette.TextMuted
-						}
+						})
 					})
-					ui.Text(a.t("Voice Channel", "语音通道")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
 				})
-				ui.Text(func() string {
+
+			ui.Divider()
+
+			// 6 Navigation Items (⌘1–⌘6 keyboard shortcuts remain active silently)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Role(ui.RoleNavigation).Children(func() {
+				a.navItem(PageHome, kubaiHome, "Home", "主页")
+				a.navItem(PageMapping, kubaiGamepad, "Button Mapping", "按键映射")
+				a.navItem(PageVoice, kubaiAudioLines, "Voice Input", "语音输入")
+				a.navItem(PageRecordings, kubaiDisc, "Recordings", "本地录音")
+				a.navItem(PageStats, kubaiChartBar, "Statistics", "使用统计")
+				a.navItem(PageSettings, kubaiSettings, "Settings & Logs", "设置与日志")
+			})
+
+			ui.Spacer()
+
+			// Bottom Voice Status: crisp hairline divider + borderless quiet status row when idle
+			ui.Divider()
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Radius(9),
+				s.Padding(8, 8),
+				s.Gap(3),
+				s.Background(func() s.Color {
 					snap := a.snap.Get()
-					lang := a.lang()
-					if !snap.VoiceStreaming {
-						return tr(lang, "Idle", "空闲")
-					}
-					dur := fmt.Sprintf("%.1fs", snap.VoiceDurationSec)
 					switch snap.VoiceWarning {
 					case "critical":
-						return fmt.Sprintf(tr(lang, "%s • Limit!", "%s • 超时!"), dur)
+						return colorDangerBg
 					case "warning":
-						return fmt.Sprintf(tr(lang, "%s • 60s", "%s • 60s"), dur)
+						return colorWarnBg
 					default:
-						return fmt.Sprintf(tr(lang, "Streaming %s", "传输 %s"), dur)
+						if snap.VoiceStreaming {
+							return colorMiOrangeSoft
+						}
+						return s.Transparent
 					}
-				}).Style(
-					s.FontSize(11.5),
-					s.FontWeight(s.Semibold),
-					s.NoShrink(true),
-					s.TextColor(func() s.Color {
+				}),
+			).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+						kDynIcon(kubaiMic, 13, func() s.Color {
+							snap := a.snap.Get()
+							switch snap.VoiceWarning {
+							case "critical":
+								return colorDangerFg
+							case "warning":
+								return colorWarnFg
+							default:
+								if snap.VoiceStreaming {
+									return colorMiOrange
+								}
+								return s.Palette.TextMuted
+							}
+						})
+						ui.Text(a.t("Voice Channel", "语音通道")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+					})
+					ui.Text(func() string {
 						snap := a.snap.Get()
+						lang := a.lang()
+						if !snap.VoiceStreaming {
+							return tr(lang, "Idle", "空闲")
+						}
+						dur := fmt.Sprintf("%.1fs", snap.VoiceDurationSec)
 						switch snap.VoiceWarning {
 						case "critical":
-							return colorDangerFg
+							return fmt.Sprintf(tr(lang, "%s • Limit!", "%s • 超时!"), dur)
 						case "warning":
-							return colorWarnFg
+							return fmt.Sprintf(tr(lang, "%s • 60s", "%s • 60s"), dur)
 						default:
-							if snap.VoiceStreaming {
-								return colorMiOrange
-							}
-							return s.Palette.TextMuted
+							return fmt.Sprintf(tr(lang, "Streaming %s", "传输 %s"), dur)
 						}
-					}),
-				)
+					}).Style(
+						s.FontSize(11.5),
+						s.FontWeight(s.Semibold),
+						s.NoShrink(true),
+						s.TextColor(func() s.Color {
+							snap := a.snap.Get()
+							switch snap.VoiceWarning {
+							case "critical":
+								return colorDangerFg
+							case "warning":
+								return colorWarnFg
+							default:
+								if snap.VoiceStreaming {
+									return colorMiOrange
+								}
+								return s.Palette.TextMuted
+							}
+						}),
+					)
+				})
 			})
 		})
 	})
@@ -505,22 +619,55 @@ func (a *App) navItem(target Page, icon *ui.SVG, labelEN, labelZH string) {
 		})
 }
 
+func (a *App) initErrBanner(topMargin float32) {
+	if a.initErr == "" {
+		return
+	}
+	ui.Row().Style(stBannerDanger, s.Margin(topMargin, 24, 0, 24)).Children(func() {
+		kIcon(kubaiTriangleAlert, 15, colorDangerFg)
+		ui.Text(a.initErr).Style(s.FontSize(12), s.TextColor(colorDangerFg), s.Grow(1))
+	})
+}
+
 func (a *App) mainContentView(c *ui.Context) {
 	ui.Column().Style(stMainArea).Role(ui.RoleMain).Children(func() {
-		if a.initErr != "" {
-			ui.Row().Style(stBannerDanger, s.Margin(16, 24, 0, 24)).Children(func() {
-				kIcon(kubaiTriangleAlert, 15, colorDangerFg)
-				ui.Text(a.initErr).Style(s.FontSize(12), s.TextColor(colorDangerFg), s.Grow(1))
-			})
-		}
-
 		// Mount a fresh ScrollView per scrollable tab so switching tabs always resets scroll position to top (y=0).
-		// PageMapping owns its own fixed viewport split (fixed 3D remote left, independent scrollable table right).
+		// PageHome and PageMapping own their own fixed full-viewport stages.
 		ui.DynamicOn(a.page.Get, func(p Page) {
-			if p == PageMapping {
-				a.pageMapping(c)
+			if p == PageHome {
+				// Full-bleed studio stage with a subtle 28 DIP transparent top window-drag overlay
+				// so the user can drag the window from the top of the right pane without blocking
+				// 3D remote orbiting below.
+				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Position(s.Relative)).Children(func() {
+					a.initErrBanner(32)
+					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+						a.pageHome(c)
+					})
+					ui.Box().DragWindow().Style(stHomeDragOverlay)
+				})
 				return
 			}
+
+			if p == PageMapping {
+				// PageMapping has 20 DIP top padding above its header row (which also acts as a
+				// DragWindow handle on empty space). Using a 20 DIP top overlay preserves full
+				// vertical height for the fixed 2D remote pedestal at MinHeight=620 without
+				// blocking any header controls.
+				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Position(s.Relative), s.Overflow(s.Clip)).Children(func() {
+					a.initErrBanner(24)
+					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+						a.pageMapping(c)
+					})
+					ui.Box().DragWindow().Style(stMappingDragOverlay)
+				})
+				return
+			}
+
+			// Dedicated 28 DIP top window-drag strip sitting outside ScrollView so it stays
+			// pinned at the top edge while scrolling and never overlaps page header controls.
+			ui.Box().DragWindow().Style(stMainDragBar)
+			a.initErrBanner(4)
+
 			ui.ScrollView().Style(stPageScroll).Children(func() {
 				switch p {
 				case PageConnection:
@@ -679,8 +826,10 @@ func (a *App) syncedSlider(
 }
 
 // pageHeader renders a consistent page heading row.
+// Non-interactive empty space and heading text also act as a subtle window drag handle;
+// interactive trailing controls receive clicks normally.
 func (a *App) pageHeader(titleEN, titleZH string, trailing func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+	ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 		ui.Text(a.t(titleEN, titleZH)).Style(stPageTitle, s.Grow(1), s.MinWidth(0)).Role(ui.RoleHeading)
 		if trailing != nil {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(trailing)

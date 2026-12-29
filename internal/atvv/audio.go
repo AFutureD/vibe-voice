@@ -220,6 +220,135 @@ func PostprocessPCM(input []int16, gainDB float64) []int16 {
 	return out
 }
 
+// PCMStats holds normalized root-mean-square and peak amplitudes in [0, 1] for a PCM slice.
+type PCMStats struct {
+	RMS  float32
+	Peak float32
+}
+
+const (
+	voiceMinLevelLinear = 1e-6
+	voiceMinDB          = -52.0
+	voiceMaxDB          = -4.0
+	voiceFloorDB        = -120.0
+	voiceRMSWeight      = 0.70
+	voicePeakWeight     = 0.30
+	voicePerceptualPow  = 1.45
+	voiceAttackCoeff    = 0.85
+	voiceReleaseCoeff   = 0.55
+)
+
+// ComputePCMStats returns the normalized RMS and peak amplitude in [0, 1] in a single zero-alloc pass.
+func ComputePCMStats(samples []int16) PCMStats {
+	n := len(samples)
+	if n == 0 {
+		return PCMStats{}
+	}
+	var sumSq float64
+	var peakAbs int32
+	for _, s := range samples {
+		v := int32(s)
+		if v < 0 {
+			v = -v
+		}
+		if v > peakAbs {
+			peakAbs = v
+		}
+		norm := float64(s) / 32768.0
+		sumSq += norm * norm
+	}
+	rms := math.Sqrt(sumSq / float64(n))
+	if rms > 1.0 {
+		rms = 1.0
+	}
+	peak := float64(peakAbs) / 32768.0
+	if peak > 1.0 {
+		peak = 1.0
+	}
+	return PCMStats{
+		RMS:  float32(rms),
+		Peak: float32(peak),
+	}
+}
+
+// VoiceLevelDB returns the blended 70% RMS / 30% peak level in dBFS, clamped to [-120, 0].
+func VoiceLevelDB(rms, peak float32) float32 {
+	r := float64(rms)
+	if math.IsNaN(r) || r < voiceMinLevelLinear {
+		r = voiceMinLevelLinear
+	} else if r > 1.0 {
+		r = 1.0
+	}
+	p := float64(peak)
+	if math.IsNaN(p) || p < voiceMinLevelLinear {
+		p = voiceMinLevelLinear
+	} else if p > 1.0 {
+		p = 1.0
+	}
+
+	rmsDB := 20.0 * math.Log10(r)
+	peakDB := 20.0 * math.Log10(p)
+	blended := voiceRMSWeight*rmsDB + voicePeakWeight*peakDB
+	if blended < voiceFloorDB {
+		blended = voiceFloorDB
+	} else if blended > 0.0 {
+		blended = 0.0
+	}
+	return float32(blended)
+}
+
+// NormalizeVoiceLevel maps linear (rms, peak) into an Apple Voice Memos-grade perceptual level
+// in [0, 1] using 0.70*rmsDB + 0.30*peakDB clamped over [-52, -4] dBFS and raised to pow 1.45.
+func NormalizeVoiceLevel(rms, peak float32) float32 {
+	blendedDB := float64(VoiceLevelDB(rms, peak))
+	norm := (blendedDB - voiceMinDB) / (voiceMaxDB - voiceMinDB)
+	if norm <= 0.0 {
+		return 0
+	}
+	if norm >= 1.0 {
+		return 1
+	}
+	level := math.Pow(norm, voicePerceptualPow)
+	if level <= 0.0 {
+		return 0
+	}
+	if level >= 1.0 {
+		return 1
+	}
+	return float32(level)
+}
+
+// SmoothVoiceLevel applies an asymmetric attack/release envelope (0.85 attack / 0.55 release)
+// clamped to [0, 1].
+func SmoothVoiceLevel(prev, target float32) float32 {
+	p := float64(prev)
+	if math.IsNaN(p) || p < 0.0 {
+		p = 0.0
+	} else if p > 1.0 {
+		p = 1.0
+	}
+	t := float64(target)
+	if math.IsNaN(t) || t < 0.0 {
+		t = 0.0
+	} else if t > 1.0 {
+		t = 1.0
+	}
+
+	var out float64
+	if t >= p {
+		out = voiceAttackCoeff*t + (1.0-voiceAttackCoeff)*p
+	} else {
+		out = voiceReleaseCoeff*t + (1.0-voiceReleaseCoeff)*p
+	}
+	if out <= 0.0 {
+		return 0
+	}
+	if out >= 1.0 {
+		return 1
+	}
+	return float32(out)
+}
+
 // ComputeRMS returns the normalized root-mean-square amplitude in [0, 1].
 func ComputeRMS(samples []int16) float32 {
 	if len(samples) == 0 {

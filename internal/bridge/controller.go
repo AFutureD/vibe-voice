@@ -146,6 +146,50 @@ type subscriberEntry struct {
 	fn func(Snapshot)
 }
 
+const voiceSilenceDB float32 = -120.0
+
+// waveformMeter accumulates 16 kHz PCM samples into exact WaveformBinSamples (480) bins
+// with zero heap allocations, computing perceptual smoothed waveform bars.
+type waveformMeter struct {
+	bin      [WaveformBinSamples]int16
+	binLen   int
+	envLevel float32
+}
+
+func (m *waveformMeter) Reset() {
+	m.binLen = 0
+	m.envLevel = 0
+}
+
+func (m *waveformMeter) PushSamples(samples []int16, emit func(bar float32, stats atvv.PCMStats, levelDB float32)) {
+	for len(samples) > 0 {
+		if m.binLen == 0 && len(samples) >= WaveformBinSamples {
+			chunk := samples[:WaveformBinSamples]
+			samples = samples[WaveformBinSamples:]
+			m.emitBin(chunk, emit)
+			continue
+		}
+		n := copy(m.bin[m.binLen:WaveformBinSamples], samples)
+		m.binLen += n
+		samples = samples[n:]
+		if m.binLen == WaveformBinSamples {
+			m.binLen = 0
+			m.emitBin(m.bin[:], emit)
+		}
+	}
+}
+
+func (m *waveformMeter) emitBin(bin []int16, emit func(bar float32, stats atvv.PCMStats, levelDB float32)) {
+	stats := atvv.ComputePCMStats(bin)
+	levelDB := atvv.VoiceLevelDB(stats.RMS, stats.Peak)
+	raw := atvv.NormalizeVoiceLevel(stats.RMS, stats.Peak)
+	bar := atvv.SmoothVoiceLevel(m.envLevel, raw)
+	m.envLevel = bar
+	if emit != nil {
+		emit(bar, stats, levelDB)
+	}
+}
+
 // Controller orchestrates BLE ATVV voice streaming, battery/DIS telemetry,
 // CoreAudio output, HID gesture actions, and persistent storage.
 type Controller struct {
@@ -156,6 +200,8 @@ type Controller struct {
 
 	mu          sync.Mutex
 	hidMu       sync.Mutex
+	waveMu      sync.Mutex // leaf mutex protecting waveState for zero-alloc 60fps UI reads
+	waveState   WaveformTelemetry
 	rootCtx     context.Context
 	rootCancel  context.CancelFunc
 	wg          sync.WaitGroup
@@ -179,6 +225,7 @@ type Controller struct {
 	audioConfiguredUID   string
 	decoder              *atvv.IMAADPCMDecoder
 	accumulator          *atvv.FrameAccumulator
+	meter                waveformMeter
 	pendingSync          *syncReset
 	voiceSessionID       byte
 	voiceStartedAt       time.Time
@@ -217,10 +264,14 @@ func NewController(mgr ble.Manager, host macos.Host, st *store.Store, opts ...Op
 		accumulator:   atvv.NewFrameAccumulator(atvv.DefaultFrameSize),
 		discoveredMap: make(map[string]DiscoveredDevice),
 		permWatchWake: make(chan struct{}, 1),
+		waveState: WaveformTelemetry{
+			LevelDB: voiceSilenceDB,
+		},
 		snap: Snapshot{
 			AdapterState:  ble.AdapterUnknown,
 			Phase:         PhaseStopped,
 			StatusMessage: "Stopped",
+			VoiceDB:       voiceSilenceDB,
 			Waveform:      make([]float32, WaveformBars),
 			ActiveButtons: make(map[atvv.RemoteButton]bool),
 			Settings:      store.DefaultSettings(),
@@ -240,6 +291,15 @@ func NewController(mgr ble.Manager, host macos.Host, st *store.Store, opts ...Op
 
 	c.gestures = atvv.NewGestureRecognizer(c.buildGestureConfigLocked(), o.GestureScheduler, c.handleGestureEvent)
 	return c
+}
+
+// WaveformTelemetry returns a fixed-size value snapshot of the live or frozen voice waveform.
+// It locks only the dedicated leaf mutex (never contending with c.mu) and performs zero heap allocations.
+func (c *Controller) WaveformTelemetry() WaveformTelemetry {
+	c.waveMu.Lock()
+	wt := c.waveState
+	c.waveMu.Unlock()
+	return wt
 }
 
 // Snapshot returns a thread-safe deep copy of the current bridge state.
@@ -1899,7 +1959,9 @@ func (c *Controller) handleAudioNotification(gen uint64, data []byte) {
 	}
 
 	var decodedBatch []int16
-	var lastRMS float32
+	var lastStats atvv.PCMStats
+	lastDB := voiceSilenceDB
+	emittedBars := 0
 	for _, frame := range frames {
 		if c.pendingSync != nil {
 			c.decoder.Reset(c.pendingSync.predictor, c.pendingSync.stepIndex)
@@ -1908,10 +1970,42 @@ func (c *Controller) handleAudioNotification(gen uint64, data []byte) {
 		raw := c.decoder.DecodeFrame(frame)
 		pcm := atvv.PostprocessPCM(raw, 0.0)
 		decodedBatch = append(decodedBatch, pcm...)
-		lastRMS = atvv.ComputeRMS(pcm)
-		c.pushWaveformLocked(lastRMS)
+		if len(pcm) > 0 {
+			lastStats = atvv.ComputePCMStats(pcm)
+			lastDB = atvv.VoiceLevelDB(lastStats.RMS, lastStats.Peak)
+		}
+		c.meter.PushSamples(pcm, func(bar float32, stats atvv.PCMStats, levelDB float32) {
+			c.pushWaveformBarLocked(bar)
+			lastStats = stats
+			lastDB = levelDB
+			emittedBars++
+		})
 	}
-	c.snap.VoiceRMS = lastRMS
+	c.snap.VoiceRMS = lastStats.RMS
+	c.snap.VoicePeak = lastStats.Peak
+	c.snap.VoiceDB = lastDB
+
+	now = c.opts.Now()
+	dur := now.Sub(c.voiceStartedAt).Seconds()
+	if dur < 0 {
+		dur = 0
+	}
+	c.waveMu.Lock()
+	if emittedBars > 0 {
+		copy(c.waveState.Bars[:], c.snap.Waveform)
+		c.waveState.Seq = c.snap.WaveformSeq
+		if c.waveState.Seq >= WaveformBars {
+			c.waveState.BarCount = WaveformBars
+		} else {
+			c.waveState.BarCount = int(c.waveState.Seq)
+		}
+		c.waveState.LastBarAt = now
+	}
+	c.waveState.RMS = lastStats.RMS
+	c.waveState.Peak = lastStats.Peak
+	c.waveState.LevelDB = lastDB
+	c.waveState.DurationSec = dur
+	c.waveMu.Unlock()
 
 	if c.snap.Settings.SaveRecordings && len(decodedBatch) > 0 {
 		c.recordingSamples = append(c.recordingSamples, decodedBatch...)
@@ -1929,7 +2023,6 @@ func (c *Controller) handleAudioNotification(gen uint64, data []byte) {
 		directWrite = atvv.Int16ToLEBytes(decodedBatch)
 	}
 
-	now = c.opts.Now()
 	shouldBroadcast := c.lastAudioBroadcastAt.IsZero() || now.Sub(c.lastAudioBroadcastAt) >= audioBroadcastInterval
 	if shouldBroadcast {
 		c.lastAudioBroadcastAt = now
@@ -1966,18 +2059,36 @@ func (c *Controller) startVoiceStreaming(sessionID byte, implicit bool) {
 		return
 	}
 	c.accumulator.Reset()
+	c.meter.Reset()
 	c.pendingSync = nil
 	c.decoder.Reset(0, 0)
+	now := c.opts.Now()
 	c.voiceSessionID = sessionID
-	c.voiceStartedAt = c.opts.Now()
+	c.voiceStartedAt = now
 	c.lastAudioBroadcastAt = time.Time{}
 	c.recordingSamples = nil
 	c.snap.VoiceStreaming = true
+	c.snap.VoiceStartedAt = now
 	c.snap.VoiceDurationSec = 0
 	c.snap.VoiceWarning = ""
 	c.snap.VoiceRMS = 0
-	c.snap.Waveform = make([]float32, WaveformBars)
+	c.snap.VoicePeak = 0
+	c.snap.VoiceDB = voiceSilenceDB
+	if len(c.snap.Waveform) != WaveformBars {
+		c.snap.Waveform = make([]float32, WaveformBars)
+	} else {
+		clear(c.snap.Waveform)
+	}
+	c.snap.WaveformSeq = 0
 	c.snap.StatusMessage = "Voice streaming..."
+
+	c.waveMu.Lock()
+	c.waveState = WaveformTelemetry{
+		Streaming: true,
+		StartedAt: now,
+		LevelDB:   voiceSilenceDB,
+	}
+	c.waveMu.Unlock()
 
 	simulateFnTap := c.snap.Settings.SimulateFnTap
 	voiceKeyMode := c.snap.Settings.VoiceKeyMode
@@ -2100,6 +2211,10 @@ func (c *Controller) runVoiceTicker(ctx context.Context) {
 			default:
 				c.snap.VoiceWarning = ""
 			}
+			c.waveMu.Lock()
+			c.waveState.DurationSec = dur
+			c.waveState.Warning = c.snap.VoiceWarning
+			c.waveMu.Unlock()
 			snap, subs := c.prepareBroadcastLocked()
 			c.mu.Unlock()
 			broadcast(snap, subs)
@@ -2134,6 +2249,8 @@ func (c *Controller) stopVoiceStreaming(reason string) {
 	c.snap.VoiceDurationSec = dur
 	c.snap.VoiceWarning = ""
 	c.snap.VoiceRMS = 0
+	c.snap.VoicePeak = 0
+	c.snap.VoiceDB = voiceSilenceDB
 	c.snap.LastStopReason = reason
 	if c.snap.Phase == PhaseReady {
 		c.snap.StatusMessage = "Ready"
@@ -2141,7 +2258,17 @@ func (c *Controller) stopVoiceStreaming(reason string) {
 	c.lastStopAt = now
 	c.lastAudioBroadcastAt = time.Time{}
 	c.accumulator.Reset()
+	c.meter.Reset()
 	c.pendingSync = nil
+
+	c.waveMu.Lock()
+	c.waveState.Streaming = false
+	c.waveState.DurationSec = dur
+	c.waveState.Warning = ""
+	c.waveState.RMS = 0
+	c.waveState.Peak = 0
+	c.waveState.LevelDB = voiceSilenceDB
+	c.waveMu.Unlock()
 
 	if c.voiceTickCancel != nil {
 		c.voiceTickCancel()
@@ -2700,6 +2827,8 @@ func (c *Controller) detachDeviceLocked() *activeDeviceState {
 	c.snap.VoiceStreaming = false
 	c.snap.VoiceWarning = ""
 	c.snap.VoiceRMS = 0
+	c.snap.VoicePeak = 0
+	c.snap.VoiceDB = voiceSilenceDB
 	if c.voiceTickCancel != nil {
 		c.voiceTickCancel()
 		c.voiceTickCancel = nil
@@ -2711,7 +2840,16 @@ func (c *Controller) detachDeviceLocked() *activeDeviceState {
 	c.heldSoftwareKey = ""
 	c.lastAudioBroadcastAt = time.Time{}
 	c.accumulator.Reset()
+	c.meter.Reset()
 	c.pendingSync = nil
+
+	c.waveMu.Lock()
+	c.waveState.Streaming = false
+	c.waveState.Warning = ""
+	c.waveState.RMS = 0
+	c.waveState.Peak = 0
+	c.waveState.LevelDB = voiceSilenceDB
+	c.waveMu.Unlock()
 	return dev
 }
 
@@ -2744,19 +2882,18 @@ func (c *Controller) rebuildDiscoveredLocked() {
 	c.snap.Discovered = list
 }
 
-func (c *Controller) pushWaveformLocked(rms float32) {
+func (c *Controller) pushWaveformBarLocked(bar float32) {
 	if len(c.snap.Waveform) != WaveformBars {
 		c.snap.Waveform = make([]float32, WaveformBars)
 	}
 	copy(c.snap.Waveform[:WaveformBars-1], c.snap.Waveform[1:])
-	// Boost low voice RMS slightly for visible waveform bars while clamping to [0, 1].
-	bar := rms * 3.0
 	if bar > 1.0 {
 		bar = 1.0
 	} else if bar < 0 {
 		bar = 0
 	}
 	c.snap.Waveform[WaveformBars-1] = bar
+	c.snap.WaveformSeq++
 }
 
 func (c *Controller) appendLogLocked(level, category, msg string) {

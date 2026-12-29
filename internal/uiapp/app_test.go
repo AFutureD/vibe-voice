@@ -433,15 +433,15 @@ func TestInitialRenderAndAllSixPages(t *testing.T) {
 	tt.SetLocale("en-US")
 	tt.Frame()
 
-	// Page 1: Connection & Audio (default) — zero sidebar tech tagline, zero header subtitle, zero debug drawer
-	if !tt.HasText("Xiaomi Remote") || !tt.HasText("Connection & Audio") || !tt.HasText("Virtual Microphone") {
-		t.Fatalf("expected Connection page with Virtual Microphone route, got %q", tt.Texts())
+	// Page 1: Sculptural 3D Home Stage (default) — ZERO traditional UI buttons, whisper-quiet unpaired guidance
+	if !tt.HasText("Xiaomi Remote") || !tt.HasText("Home") || !tt.HasText("Hold Home + Menu for 3s to pair") {
+		t.Fatalf("expected Home stage with unpaired pairing guidance, got %q", tt.Texts())
 	}
 	if tt.HasText("mygo.run") || tt.HasText("Manage Xiaomi BLE ATVV") || tt.HasText("Advanced & Diagnostics") || tt.HasText("Hardware & Audio Diagnostics") {
-		t.Fatalf("expected sidebar tagline, subtitle, and debug drawer absent from Tab 1, got %q", tt.Texts())
+		t.Fatalf("expected sidebar tagline, subtitle, and debug drawer absent from Home, got %q", tt.Texts())
 	}
-	if tt.HasText("MacBook Pro Speakers") {
-		t.Fatalf("expected physical speakers tucked inside Other Outputs submenu rather than flat-listed on Tab 1, got %q", tt.Texts())
+	if tt.HasText("Virtual Microphone") || tt.HasExactText("Scan") || tt.HasExactText("Reconnect") {
+		t.Fatalf("expected zero traditional controls on Home stage, got %q", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 
@@ -449,6 +449,52 @@ func TestInitialRenderAndAllSixPages(t *testing.T) {
 	if tt.HasText("⌘1") || tt.HasText("⌘2") || tt.HasText("⌘6") {
 		t.Fatalf("expected sidebar shortcut hints ⌘1–⌘6 hidden, got %q", tt.Texts())
 	}
+
+	isBtnChecked := func(label string) bool {
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleButton && strings.Contains(acc.Name, label) && acc.Checked {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Click top-left sidebar connection status card -> opens dedicated PageConnection view!
+	if err := tt.Click("Remote Connection"); err != nil {
+		t.Fatalf("click sidebar status card (Remote Connection): %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Remote Connection") || !tt.HasText("No Remote Connected") || !tt.HasText("Remotes & Devices") {
+		t.Fatalf("expected PageConnection Hero card + Remotes & Devices, got %q", tt.Texts())
+	}
+	if !tt.HasText("Scan") && !tt.HasText("Stop Scan") {
+		t.Fatalf("expected Scan/Stop Scan button on PageConnection, got %q", tt.Texts())
+	}
+	if tt.HasText("Virtual Microphone") {
+		t.Fatalf("expected Virtual Microphone NOT duplicated on PageConnection (stays in Voice Input), got %q", tt.Texts())
+	}
+	if !isBtnChecked("Remote Connection") {
+		t.Fatalf("expected sidebar connection status card checked on PageConnection")
+	}
+	for _, navLabel := range []string{"Home", "Button Mapping", "Voice Input", "Recordings", "Statistics", "Settings & Logs"} {
+		if isBtnChecked(navLabel) {
+			t.Fatalf("expected lower nav item %q NOT checked while on PageConnection", navLabel)
+		}
+	}
+	assertReactiveClean(t, tt)
+
+	// Clicking Home returns to the button-free 3D Home Stage and unchecks the sidebar status card.
+	if err := tt.Click("Home"); err != nil {
+		t.Fatalf("click Home: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Hold Home + Menu for 3s to pair") {
+		t.Fatalf("expected Home 3D stage after clicking Home, got %q", tt.Texts())
+	}
+	if !isBtnChecked("Home") || isBtnChecked("Remote Connection") {
+		t.Fatalf("expected Home checked and Remote Connection unchecked")
+	}
+	assertReactiveClean(t, tt)
 
 	// Navigate to Page 2: Button Mapping
 	if err := tt.Click("Button Mapping"); err != nil {
@@ -466,13 +512,16 @@ func TestInitialRenderAndAllSixPages(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 
-	// Navigate to Page 3: Voice Input
+	// Navigate to Page 3: Voice Input (now owns Virtual Microphone + Gain + Apple Voice Memos Waveform!)
 	if err := tt.Click("Voice Input"); err != nil {
 		t.Fatalf("click Voice Input: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Voice Test") || !tt.HasText("Hold to Dictate") || !tt.HasText("Tap to Toggle") {
-		t.Fatalf("expected Voice Input structured cards, got %q", tt.Texts())
+	if !tt.HasText("Voice Test") || !tt.HasText("Hold to Dictate") || !tt.HasText("Tap to Toggle") || !tt.HasText("Virtual Microphone") {
+		t.Fatalf("expected Voice Input structured cards + Virtual Microphone, got %q", tt.Texts())
+	}
+	if tt.HasText("MacBook Pro Speakers") {
+		t.Fatalf("expected physical speakers tucked inside Other Outputs submenu on Voice Input, got %q", tt.Texts())
 	}
 	if tt.HasText("Choose how your dictation") || tt.HasText("Match the shortcut key") || tt.HasText("For hold-to-speak tools") {
 		t.Fatalf("expected zero commentary prose on Voice Input, got %q", tt.Texts())
@@ -522,13 +571,16 @@ func TestInitialRenderAndAllSixPages(t *testing.T) {
 	if tt.HasText("Required for discovering") || tt.HasText("Switch interface language live") || tt.HasText("Export settings to clipboard") {
 		t.Fatalf("expected zero commentary prose on Settings & Logs, got %q", tt.Texts())
 	}
+	if tt.HasExactText("Scan") || tt.HasExactText("Stop Scan") {
+		t.Fatalf("expected duplicate Remote Connection row removed from Settings & Logs, got %q", tt.Texts())
+	}
 	assertReactiveClean(t, tt)
 
-	// Test keyboard shortcut ⌘1 returns to Connection & Audio
+	// Test keyboard shortcut ⌘1 returns to Home stage
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
-	if !tt.HasText("Virtual Microphone") || !tt.HasText("Remotes & Devices") {
-		t.Fatalf("expected Cmd+1 to navigate back to Connection page, got %q", tt.Texts())
+	if !tt.HasText("Hold Home + Menu for 3s to pair") {
+		t.Fatalf("expected Cmd+1 to navigate back to Home stage, got %q", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 }
@@ -571,6 +623,12 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 	tt.SetLocale("en-US")
 	tt.Frame()
 
+	// Click the sidebar connection status card to open PageConnection where Scan/Connect controls live.
+	if err := tt.Click("Remote Connection"); err != nil {
+		t.Fatalf("click Remote Connection sidebar card: %v", err)
+	}
+	tt.Frame()
+
 	// Wait for initial scan or click Scan explicitly, then emit advertisement for RC003.
 	if tt.HasText("Stop Scan") {
 		if err := tt.Click("Stop Scan"); err != nil {
@@ -592,7 +650,7 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 		Connectable:  true,
 	})
 
-	// Discovered device card appears with Connect button.
+	// Discovered device row appears in Settings with Connect button.
 	waitForText(t, tt, "Xiaomi Bluetooth Remote 2 Pro", 2*time.Second)
 	waitForText(t, tt, "Accepted", 2*time.Second)
 
@@ -601,23 +659,26 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 		t.Fatalf("click Connect: %v", err)
 	}
 
-	// Connected RC003 + Battery 87% render reactively (power state expressed via Kubai charging icon, zero verbose text).
+	// Connected RC003 + Battery 87% render reactively on Home stage too!
 	waitForText(t, tt, "RC003", 2*time.Second)
 	waitForText(t, tt, "87%", 2*time.Second)
-	if tt.HasText("On Battery") || tt.HasText("电池供电") {
-		t.Fatalf("expected verbose power-state text replaced by battery icon, texts=%q", tt.Texts())
+
+	// Switch to Home stage -> Pure paired 3D showcase (status/battery in sidebar; ZERO nameplate, caption, buttons, or idle waveform on Home)!
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if !tt.HasText("Connected") || !tt.HasText("87%") {
+		t.Fatalf("expected sidebar connected status and 87%% on paired Home, texts=%q", tt.Texts())
+	}
+	if tt.HasText("Xiaomi Bluetooth Remote 2 Pro") || tt.HasText("RC003") || tt.HasText("Drag to orbit") || tt.HasText("On Battery") || tt.HasText("电池供电") || tt.HasText("Voice Recording") || tt.HasText("ATVV Audio Codec") {
+		t.Fatalf("expected pure paired idle Home stage without nameplate, caption, verbose prose, or idle waveform, texts=%q", tt.Texts())
 	}
 
-	// Idle waveform and debug diagnostics are absent from Tab 1.
-	if tt.HasText("Live Voice Audio Monitor") || tt.HasText("ATVV Audio Codec") || tt.HasText("Play 440 Hz Test Tone") || tt.HasText("Hardware & Audio Diagnostics") {
-		t.Fatalf("expected idle waveform and debug controls absent from Tab 1, texts=%q", tt.Texts())
-	}
-	// Raw CoreAudio UIDs and flat speaker lists must not clutter Tab 1.
+	// Navigate to Tab 3 (Voice Input) and verify Virtual Microphone dropdown menu works cleanly!
+	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
 	if tt.HasText("BlackHole2ch_UID") || tt.HasText("BuiltInSpeakerDevice") || tt.HasText("MacBook Pro Speakers") {
-		t.Fatalf("expected raw UIDs and physical speakers hidden from Tab 1, texts=%q", tt.Texts())
+		t.Fatalf("expected raw UIDs and physical speakers hidden in submenu on Voice Input, texts=%q", tt.Texts())
 	}
-
-	// Verify Virtual Microphone dropdown menu can pick a monitor output from submenu and switch back to virtual mic.
 	if err := tt.Click("Audio Output Route"); err != nil {
 		t.Fatalf("click Audio Output Route dropdown: %v", err)
 	}
@@ -642,18 +703,18 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 	}
 
 	// Navigate to Tab 6 (Settings & Logs) and expand Hardware & Audio Diagnostics to access Open Mic debug trigger.
-	if err := tt.Click("Settings & Logs"); err != nil {
-		t.Fatalf("click Settings & Logs: %v", err)
-	}
+	tt.Key(ui.Cmd, ui.Key6)
 	tt.Frame()
 	if tt.HasText("ATVV Audio Codec") {
 		t.Fatalf("expected diagnostics collapsed by default on Tab 6")
 	}
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 260)
+	tt.Frame()
 	if err := tt.Click("Hardware & Audio Diagnostics"); err != nil {
 		t.Fatalf("click Hardware & Audio Diagnostics: %v", err)
 	}
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 350)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 420)
 	tt.Frame()
 	if !tt.HasText("ATVV Audio Codec") || !tt.HasText("Play 440 Hz Test Tone") || !tt.HasText("Samples:") {
 		t.Fatalf("expected expanded diagnostics controls on Tab 6, texts=%q", tt.Texts())
@@ -664,27 +725,27 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 		t.Fatalf("click Open Mic: %v", err)
 	}
 	waitForText(t, tt, "Close Mic", 2*time.Second)
-	waitForText(t, tt, "Streaming", 2*time.Second)
+	waitForText(t, tt, "Recording", 2*time.Second)
 
-	// Switch back to Tab 1 while streaming -> Live Voice Audio Monitor stays visible automatically in Hero Card!
+	// Switch back to Tab 1 (Home) while streaming -> Apple Voice Memos waveform dock appears cleanly!
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
-	if !tt.HasText("Live Voice Audio Monitor") || !tt.HasText("Streaming") {
-		t.Fatalf("expected live waveform visible automatically in Tab 1 Hero Card while streaming, texts=%q", tt.Texts())
+	if !tt.HasText("Voice Recording") {
+		t.Fatalf("expected Apple Voice Memos waveform dock visible on Home while streaming, texts=%q", tt.Texts())
 	}
 
-	// Advance fake clock to 54s -> yellow 53s warning banner appears.
+	// Advance fake clock to 54s -> 53s warning state appears on Home waveform dock.
 	advanceClock(54 * time.Second)
-	waitForText(t, tt, "/ 60s", 2*time.Second)
+	waitForText(t, tt, "Voice · 60s Limit", 2*time.Second)
 
-	// Advance fake clock +4s (58s total) -> red 57s critical warning banner appears.
+	// Advance fake clock +4s (58s total) -> 57s critical warning appears on Home waveform dock.
 	advanceClock(4 * time.Second)
-	waitForText(t, tt, "left", 2*time.Second)
+	waitForText(t, tt, "60s Limit Approaching", 2*time.Second)
 
 	// Return to Tab 6 (diagnostics still expanded), scroll to Close Mic, and close cleanly.
 	tt.Key(ui.Cmd, ui.Key6)
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 450)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 520)
 	tt.Frame()
 	if err := tt.Click("Close Mic"); err != nil {
 		t.Fatalf("click Close Mic: %v", err)
@@ -711,7 +772,11 @@ func TestPersistenceVolumeMappingAndLanguageSwitching(t *testing.T) {
 	tt.SetLocale("en-US")
 	tt.Frame()
 
-	// 1. Adjust output volume (+20% twice: 100% -> 140%) and verify persistence.
+	// 1. Navigate to Voice Input, adjust output volume (+20% twice: 100% -> 140%) and verify persistence.
+	if err := tt.Click("Voice Input"); err != nil {
+		t.Fatalf("click Voice Input: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("+20%"); err != nil {
 		t.Fatalf("click +20%% (1): %v", err)
 	}
@@ -771,11 +836,13 @@ func TestPersistenceVolumeMappingAndLanguageSwitching(t *testing.T) {
 	if got := st.Settings().Language; got != "zh-Hans" {
 		t.Fatalf("expected persisted language zh-Hans, got %q", got)
 	}
-	if !tt.HasText("设置与日志") || !tt.HasText("连接与音频") || !tt.HasText("按键映射") {
+	if !tt.HasText("设置与日志") || !tt.HasText("主页") || !tt.HasText("按键映射") {
 		t.Fatalf("expected Simplified Chinese UI labels after live language switch, got %q", tt.Texts())
 	}
 
 	// Test Export JSON writes valid JSON to clipboard.
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 220)
+	tt.Frame()
 	if err := tt.Click("导出 JSON"); err != nil {
 		t.Fatalf("click 导出 JSON: %v", err)
 	}
@@ -790,6 +857,8 @@ func TestPersistenceVolumeMappingAndLanguageSwitching(t *testing.T) {
 	}
 
 	// Switch back to English and verify reactive update.
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -220)
+	tt.Frame()
 	if err := tt.Click("English"); err != nil {
 		t.Fatalf("click English: %v", err)
 	}
@@ -797,7 +866,7 @@ func TestPersistenceVolumeMappingAndLanguageSwitching(t *testing.T) {
 	if got := st.Settings().Language; got != "en" {
 		t.Fatalf("expected persisted language en, got %q", got)
 	}
-	if !tt.HasText("Settings & Logs") || !tt.HasText("Connection & Audio") {
+	if !tt.HasText("Settings & Logs") || !tt.HasText("Home") {
 		t.Fatalf("expected English UI labels after switching back, got %q", tt.Texts())
 	}
 
@@ -828,7 +897,11 @@ func TestLiveRowUpdatesStatsHoldToTalkAndLogKeys(t *testing.T) {
 	tt.SetLocale("en-US")
 	tt.Frame()
 
-	// 1. Live discovered-row updates on the SAME device ID (RSSI & name update in place).
+	// 1. Live discovered-row updates on the SAME device ID on PageConnection.
+	if err := tt.Click("Remote Connection"); err != nil {
+		t.Fatalf("click Remote Connection sidebar card: %v", err)
+	}
+	tt.Frame()
 	if tt.HasText("Stop Scan") {
 		if err := tt.Click("Stop Scan"); err != nil {
 			t.Fatalf("click Stop Scan: %v", err)
@@ -861,7 +934,7 @@ func TestLiveRowUpdatesStatsHoldToTalkAndLogKeys(t *testing.T) {
 	waitForText(t, tt, "Xiaomi Bluetooth Remote 2 Pro", 2*time.Second)
 	waitForText(t, tt, "-41 dBm", 2*time.Second)
 
-	// 2. Connect, switch to Settings & Logs, expand Hardware & Audio Diagnostics, press & hold "Hold to Talk", disconnect mid-hold, release -> no stuck state.
+	// 2. Connect, navigate to Settings -> Hardware & Audio Diagnostics, press & hold "Hold to Talk", disconnect mid-hold, release -> no stuck state.
 	if err := tt.Click("Connect"); err != nil {
 		t.Fatalf("click Connect: %v", err)
 	}
@@ -871,11 +944,13 @@ func TestLiveRowUpdatesStatsHoldToTalkAndLogKeys(t *testing.T) {
 		t.Fatalf("click Settings & Logs: %v", err)
 	}
 	tt.Frame()
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 260)
+	tt.Frame()
 	if err := tt.Click("Hardware & Audio Diagnostics"); err != nil {
 		t.Fatalf("expand Hardware & Audio Diagnostics: %v", err)
 	}
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 400)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 480)
 	tt.Frame()
 
 	if rect, ok := tt.Find("Hold to Talk"); ok {
@@ -963,7 +1038,28 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	tt.SetLocale("en-US")
 	tt.Frame()
 
-	// Discover and connect the remote.
+	// Verify Home is checked initially, then go to Settings -> Remote Connection to discover & connect.
+	isNavChecked := func(label string) bool {
+		for _, acc := range tt.AccessAll() {
+			if acc.Role == ui.RoleButton && strings.Contains(acc.Name, label) && acc.Checked {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !isNavChecked("Home") {
+		t.Fatalf("expected Home nav item to be checked initially")
+	}
+
+	// Click the top sidebar connection status card to open PageConnection, scan, and connect the remote.
+	if err := tt.Click("Remote Connection"); err != nil {
+		t.Fatalf("click Remote Connection sidebar card: %v", err)
+	}
+	tt.Frame()
+	if !isNavChecked("Remote Connection") || isNavChecked("Home") {
+		t.Fatalf("expected Remote Connection checked and Home unchecked after clicking status card")
+	}
 	if tt.HasText("Stop Scan") {
 		_ = tt.Click("Stop Scan")
 		tt.Frame()
@@ -988,8 +1084,8 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	}
 	waitForText(t, tt, "78%", 2*time.Second)
 
-	// Deduplicated device list: the connected remote (present in both Discovered & KnownRemotes)
-	// renders ONLY ONCE with a single disabled "Connected" button, while the unconnected cached device keeps an enabled "Connect" button.
+	// Deduplicated device list on PageConnection: the connected remote renders ONLY ONCE with a single disabled "Connected" button,
+	// while the unconnected cached device keeps an enabled "Connect" button.
 	foundDisabledConnected := 0
 	foundEnabledConnect := 0
 	for _, acc := range tt.AccessAll() {
@@ -1010,26 +1106,14 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 		t.Fatalf("expected noisy '0 dBm' hidden from deduplicated device rows, texts=%q", tt.Texts())
 	}
 
-	isNavChecked := func(label string) bool {
-		for _, acc := range tt.AccessAll() {
-			if acc.Role == ui.RoleButton && strings.Contains(acc.Name, label) && acc.Checked {
-				return true
-			}
-		}
-		return false
-	}
-
-	// Bug #1: Active sidebar nav item is checked, and switches cleanly across tabs.
-	if !isNavChecked("Connection & Audio") {
-		t.Fatalf("expected Connection & Audio nav item to be checked")
-	}
-
-	// Bug #4 + #2: Resize to 900x620, verify Tab 1 Virtual Microphone layout has zero overflow/collision,
-	// then scroll down on Tab 6 (with Diagnostics expanded) to confirm ScrollView scrolls and resets on tab switch.
+	// Bug #4 + #2: Resize to 900x620, verify Tab 3 (Voice Input) Virtual Microphone layout has zero overflow/collision!
 	tt.Resize(900, 620)
+	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 200)
 	tt.Frame()
 	if btn100, ok := tt.Find("100%"); !ok {
-		t.Fatalf("100%% button not found at 900x620")
+		t.Fatalf("100%% button not found on Voice Input at 900x620")
 	} else if btn100.X+btn100.W > 900-24 {
 		t.Fatalf("100%% button overflows right card border at 900x620: rect=%+v", btn100)
 	}
@@ -1041,7 +1125,7 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 		}
 	}
 	if routeBtn, ok := tt.Find("Audio Output Route"); !ok {
-		t.Fatalf("Audio Output Route dropdown not found at 900x620")
+		t.Fatalf("Audio Output Route dropdown not found on Voice Input at 900x620")
 	} else if routeBtn.X+routeBtn.W > 900-24 {
 		t.Fatalf("Audio Output Route dropdown overflows right card border at 900x620: rect=%+v", routeBtn)
 	}
@@ -1049,9 +1133,13 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	// Switch to Tab 6, expand Hardware & Audio Diagnostics, scroll down, and verify scroll moves and resets on tab switch.
 	tt.Key(ui.Cmd, ui.Key6)
 	tt.Frame()
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 300)
+	tt.Frame()
 	if err := tt.Click("Hardware & Audio Diagnostics"); err != nil {
 		t.Fatalf("expand Hardware & Audio Diagnostics at 900x620: %v", err)
 	}
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -300)
 	tt.Frame()
 	beforeHdr, okBefore := tt.Find("Permissions")
 	if !okBefore {
@@ -1063,7 +1151,7 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 		t.Fatalf("expected Settings ScrollView to actually scroll down: before=%+v after=%+v", beforeHdr, afterHdr)
 	}
 	// Collapse diagnostics back so subsequent Settings assertions start clean.
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -500)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -100)
 	tt.Frame()
 	_ = tt.Click("Hardware & Audio Diagnostics")
 	tt.Frame()
@@ -1343,7 +1431,7 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	waitForText(t, tt, "Granted", 2*time.Second)
 
 	// Scroll to bottom of Settings to inspect Runtime Diagnostics Log ordering.
-	tt.Scroll(ui.Point{X: 600, Y: 500}, 0, 500)
+	tt.Scroll(ui.Point{X: 600, Y: 500}, 0, 650)
 	tt.Frame()
 	olderLog, okOld := tt.Find("Restored default button mappings")
 	newerLog, okNew := tt.Find("Played 440 Hz test tone")
@@ -1356,13 +1444,15 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 
 	// Bug #9: Chinese localization for Ready, discovery source (scan + cached), and JSON import feedback.
 	// Scroll back to top of Settings, switch to 简体中文, export & import JSON.
-	tt.Scroll(ui.Point{X: 600, Y: 300}, 0, -500)
+	tt.Scroll(ui.Point{X: 600, Y: 300}, 0, -650)
 	tt.Frame()
 	if err := tt.Click("简体中文"); err != nil {
 		t.Fatalf("click 简体中文: %v", err)
 	}
 	tt.Frame()
 
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 260)
+	tt.Frame()
 	if err := tt.Click("导出 JSON"); err != nil {
 		t.Fatalf("click 导出 JSON: %v", err)
 	}
@@ -1379,16 +1469,14 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 		t.Fatalf("expected Chinese JSON import summary without English 'Imported 13 fields', got texts=%q", tt.Texts())
 	}
 
-	// Navigate to Connection & Audio in 简体中文 -> verify crisp Hero card (RC003 + 78% + battery icon), deduplicated 已保存, single disabled 已连接 button.
-	tt.Key(ui.Cmd, ui.Key1)
+	// Click sidebar status card (遥控器连接) -> verify deduplicated Chinese device rows on PageConnection.
+	if err := tt.Click("遥控器连接"); err != nil {
+		t.Fatalf("click 遥控器连接 sidebar card: %v", err)
+	}
 	tt.Frame()
-	if !tt.HasText("RC003") || !tt.HasText("78%") || tt.HasExactText("Ready") || tt.HasText("电池供电") {
-		t.Fatalf("expected crisp Chinese Hero card without raw 'Ready' or verbose battery prose, texts=%q", tt.Texts())
+	if !tt.HasText("遥控器连接") || !tt.HasText("遥控器设备") || !tt.HasText("已保存") || tt.HasText("• scan") || tt.HasText("• cached") || tt.HasText("0 dBm") {
+		t.Fatalf("expected clean localized Chinese PageConnection without raw scan/cached/0 dBm noise, texts=%q", tt.Texts())
 	}
-	if !tt.HasText("已保存") || tt.HasText("• scan") || tt.HasText("• cached") || tt.HasText("0 dBm") {
-		t.Fatalf("expected clean localized Chinese device rows without raw scan/cached/0 dBm noise, texts=%q", tt.Texts())
-	}
-	// Verify the connected remote has exactly 1 deduplicated disabled "已连接" button.
 	foundZHDisabledConnected := 0
 	for _, acc := range tt.AccessAll() {
 		if acc.Role == ui.RoleButton && acc.Name == "已连接" && acc.Disabled {
@@ -1397,6 +1485,13 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	}
 	if foundZHDisabledConnected != 1 {
 		t.Fatalf("expected 1 deduplicated disabled '已连接' button in Chinese mode, got %d", foundZHDisabledConnected)
+	}
+
+	// Navigate to Home in 简体中文 -> verify pure paired 3D showcase (sidebar shows 已连接 + 78%; ZERO Home nameplate/caption/buttons!).
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if !tt.HasText("已连接") || !tt.HasText("78%") || tt.HasText("RC003") || tt.HasText("拖动 360° 旋转") || tt.HasExactText("Ready") || tt.HasText("电池供电") {
+		t.Fatalf("expected pure Chinese paired Home stage without nameplate/caption/raw 'Ready', texts=%q", tt.Texts())
 	}
 
 	assertReactiveClean(t, tt)
@@ -1742,6 +1837,8 @@ func TestSoftwareUpdateSettingsRowBilingualAndReactive(t *testing.T) {
 	}
 
 	// Toggle Automatic Checks off.
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 120)
+	tt.Frame()
 	if err := tt.Click("Automatic Update Checks"); err != nil {
 		t.Fatalf("click Automatic Update Checks switch: %v", err)
 	}
@@ -1827,6 +1924,129 @@ func TestSoftwareUpdateSettingsRowBilingualAndReactive(t *testing.T) {
 	upd.mu.Unlock()
 	upd.notify()
 	waitForText(t, tt, "已是最新", 2*time.Second)
+
+	assertReactiveClean(t, tt)
+}
+
+func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	bleMgr := newFakeBLEManager()
+	host := newFakeHost()
+	ctrl := bridge.NewController(bleMgr, host, st, bridge.Options{PermissionPollInterval: -1})
+	ctrl.Start()
+	t.Cleanup(ctrl.Close)
+
+	app := uiapp.New(ctrl, "")
+	tt := ui.NewTester(app.View, 1060, 760)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en-US")
+	tt.Frame()
+
+	// 1. Default zero TitleBar (e.g. headless / full-screen): sidebar still reserves >= 38 DIP clearance.
+	brandRect, ok := tt.Find("Xiaomi Remote")
+	if !ok {
+		t.Fatalf("expected Xiaomi Remote brand title in sidebar")
+	}
+	if brandRect.Y < 38 {
+		t.Fatalf("expected brand title below min 38 DIP clearance, got Y=%.1f", brandRect.Y)
+	}
+	if !tt.DragRegionAt(ui.Point{X: 120, Y: 16}) {
+		t.Fatalf("expected sidebar top clearance to be a window drag region")
+	}
+	if !tt.DragRegionAt(ui.Point{X: 560, Y: 14}) {
+		t.Fatalf("expected PageHome top 28 DIP overlay to be a window drag region")
+	}
+	if tt.DragRegionAt(ui.Point{X: 635, Y: 380}) {
+		t.Fatalf("expected PageHome 3D remote stage center NOT to be a window drag region")
+	}
+
+	// 2. macOS TitleBarHiddenInset metrics (e.g. Tahoe Height=52, Bottom=33, Left=78):
+	// sidebar clearance expands reactively so Xiaomi Remote sits comfortably below traffic lights.
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 33, ControlsLeft: 19})
+	tt.Frame()
+	brandRectInset, ok := tt.Find("Xiaomi Remote")
+	if !ok {
+		t.Fatalf("expected Xiaomi Remote brand title after SetTitleBar")
+	}
+	if brandRectInset.Y < 52 {
+		t.Fatalf("expected brand title at Y >= 52 DIP under TitleBarHiddenInset, got Y=%.1f", brandRectInset.Y)
+	}
+	if brandRectInset.Y <= 33+10 {
+		t.Fatalf("expected generous breathing room below traffic lights (Bottom=33), got Y=%.1f", brandRectInset.Y)
+	}
+	if !tt.DragRegionAt(ui.Point{X: 140, Y: 24}) {
+		t.Fatalf("expected sidebar clearance beside traffic lights to be draggable")
+	}
+
+	// Verify press and double-click on the sidebar titlebar clearance invoke host window drag / zoom.
+	dragsBefore := tt.WindowDrags()
+	tt.Press(ui.Point{X: 140, Y: 24}, 0)
+	tt.Release(ui.Point{X: 140, Y: 24})
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 {
+		t.Fatalf("expected pressing sidebar titlebar clearance to start window drag: before=%d after=%d", dragsBefore, tt.WindowDrags())
+	}
+	dblBefore := tt.TitleBarDoubleClicks()
+	tt.ClickCount(ui.Point{X: 560, Y: 14}, 2)
+	tt.Frame()
+	if tt.TitleBarDoubleClicks() != dblBefore+1 {
+		t.Fatalf("expected double-clicking right top drag strip to fire TitleBarDoubleClick: before=%d after=%d", dblBefore, tt.TitleBarDoubleClicks())
+	}
+
+	// 3. Compact TitleBar where Bottom+12 > Height: clearance still guarantees 12 DIP below traffic lights.
+	tt.SetTitleBar(ui.TitleBar{Height: 28, Left: 70, Bottom: 32, ControlsLeft: 14})
+	tt.Frame()
+	brandRectCompact, ok := tt.Find("Xiaomi Remote")
+	if !ok {
+		t.Fatalf("expected Xiaomi Remote brand title after compact SetTitleBar")
+	}
+	if brandRectCompact.Y < 44 {
+		t.Fatalf("expected brand title at Y >= 44 (Bottom 32 + 12), got Y=%.1f", brandRectCompact.Y)
+	}
+
+	// 4. PageMapping: top 20 DIP overlay + empty header space are draggable, AND header controls
+	// sit completely below Y=20 and stay 100% clickable without squeezing the remote pedestal.
+	if err := tt.Click("Button Mapping"); err != nil {
+		t.Fatalf("click Button Mapping: %v", err)
+	}
+	tt.Frame()
+	if !tt.DragRegionAt(ui.Point{X: 560, Y: 10}) {
+		t.Fatalf("expected PageMapping top 20 DIP overlay to be draggable")
+	}
+	if !tt.DragRegionAt(ui.Point{X: 480, Y: 34}) {
+		t.Fatalf("expected PageMapping empty header space to be draggable")
+	}
+	restoreRect, ok := tt.Find("Restore Defaults")
+	if !ok {
+		t.Fatalf("expected Restore Defaults button on PageMapping")
+	}
+	if restoreRect.Y < 20 {
+		t.Fatalf("expected Restore Defaults button below 20 DIP top drag overlay, got rect=%+v", restoreRect)
+	}
+	if tt.DragRegionAt(ui.Point{X: restoreRect.X + restoreRect.W/2, Y: restoreRect.Y + restoreRect.H/2}) {
+		t.Fatalf("expected Restore Defaults button NOT to be blocked by drag region")
+	}
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatalf("click Restore Defaults on PageMapping: %v", err)
+	}
+	tt.Frame()
+
+	// 5. Scrollable page (Settings & Logs): top 28 DIP drag strip stays pinned and draggable even after scrolling.
+	if err := tt.Click("Settings & Logs"); err != nil {
+		t.Fatalf("click Settings & Logs: %v", err)
+	}
+	tt.Frame()
+	if !tt.DragRegionAt(ui.Point{X: 560, Y: 14}) {
+		t.Fatalf("expected Settings & Logs top 28 DIP strip to be draggable")
+	}
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 300)
+	tt.Frame()
+	if !tt.DragRegionAt(ui.Point{X: 560, Y: 14}) {
+		t.Fatalf("expected Settings & Logs top 28 DIP strip to remain draggable after scrolling")
+	}
 
 	assertReactiveClean(t, tt)
 }

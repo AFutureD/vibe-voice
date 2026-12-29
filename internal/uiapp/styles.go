@@ -43,9 +43,9 @@ var (
 	colorKeycapBorder      = s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(255, 255, 255, 0.14))
 	colorKeycapGhostBorder = s.LightDark(s.RGBA(0, 0, 0, 0.16), s.RGBA(255, 255, 255, 0.16))
 	colorHoldPillBg        = s.LightDark(s.Hex("#F3F4F6"), s.Hex("#262931"))
-	colorRowSelectedBg       = s.LightDark(s.RGBA(10, 132, 255, 0.07), s.RGBA(10, 132, 255, 0.14))
-	colorRowSelectedBar      = s.LightDark(s.Hex("#0A84FF"), s.Hex("#3B82F6"))
-	colorRowHoverBg          = s.LightDark(s.RGBA(0, 0, 0, 0.025), s.RGBA(255, 255, 255, 0.035))
+	colorRowSelectedBg     = s.LightDark(s.RGBA(10, 132, 255, 0.07), s.RGBA(10, 132, 255, 0.14))
+	colorRowSelectedBar    = s.LightDark(s.Hex("#0A84FF"), s.Hex("#3B82F6"))
+	colorRowHoverBg        = s.LightDark(s.RGBA(0, 0, 0, 0.025), s.RGBA(255, 255, 255, 0.035))
 
 	// Remote preview & hotspot highlight colors.
 	colorRemotePowerDot    = s.Hex("#EF4444")
@@ -54,6 +54,31 @@ var (
 	colorRemoteVoiceBorder = s.LightDark(s.Hex("#7C6AE6"), s.Hex("#6D5DD3"))
 	colorWaveformBg        = s.LightDark(s.Hex("#F4F5F8"), s.Hex("#16181D"))
 	colorWaveformIdleBar   = s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
+
+	// Apple Voice Memos–grade live waveform studio palette (waveform-spec.md §1.5).
+	colorWaveStageBg      = s.LightDark(s.Hex("#F8F9FB"), s.Hex("#13151A"))
+	colorWaveRulerBg      = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#181A20"))
+	colorWaveRulerLine    = s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(255, 255, 255, 0.08))
+	colorWaveTickMajor    = s.LightDark(s.RGBA(0, 0, 0, 0.28), s.RGBA(255, 255, 255, 0.30))
+	colorWaveTickMinor    = s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(255, 255, 255, 0.13))
+	colorWaveAxisAhead    = s.LightDark(s.RGBA(0, 0, 0, 0.11), s.RGBA(255, 255, 255, 0.13))
+	colorWaveAxisBehind   = s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(255, 255, 255, 0.055))
+	colorWaveRecBar       = s.LightDark(s.Hex("#FF3B30"), s.Hex("#FF453A"))
+	colorWaveRecFloor     = s.LightDark(s.RGBA(255, 59, 48, 0.40), s.RGBA(255, 69, 58, 0.42))
+	colorWaveWarnBar      = s.LightDark(s.Hex("#FF9500"), s.Hex("#FF9F0A"))
+	colorWaveCritBar      = s.LightDark(s.Hex("#D70015"), s.Hex("#FF375F"))
+	colorWaveFrozenBar    = s.LightDark(s.RGBA(28, 28, 30, 0.34), s.RGBA(235, 235, 245, 0.32))
+	colorWaveDormantDot   = s.LightDark(s.RGBA(0, 0, 0, 0.13), s.RGBA(255, 255, 255, 0.14))
+	colorWavePlayheadLive = s.LightDark(s.Hex("#FF3B30"), s.Hex("#FF453A"))
+	colorWavePlayheadIdle = s.LightDark(s.Hex("#0A84FF"), s.Hex("#60A5FA"))
+
+	// Minimalist 3D Home Studio canvas accents.
+	colorHomeStudioCenter    = s.LightDark(s.RGBA(255, 255, 255, 0.72), s.RGBA(255, 255, 255, 0.045))
+	colorHomeStudioWarmHalo  = s.LightDark(s.RGBA(255, 105, 0, 0.085), s.RGBA(255, 122, 26, 0.11))
+	colorHomeStudioVoiceHalo = s.LightDark(s.RGBA(255, 59, 48, 0.065), s.RGBA(255, 69, 58, 0.09))
+	colorHomeHintText        = s.LightDark(s.RGBA(0, 0, 0, 0.34), s.RGBA(255, 255, 255, 0.34))
+	colorHomeDockBg          = s.LightDark(s.RGBA(255, 255, 255, 0.90), s.RGBA(26, 28, 34, 0.92))
+	colorHomeDockShadow      = s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(0, 0, 0, 0.38))
 
 	// Activity heatmap 5 intensity levels.
 	colorHeat0 = s.LightDark(s.Hex("#EBEDF0"), s.Hex("#242933"))
@@ -85,7 +110,20 @@ var (
 		s.Background(colorSidebarBg),
 		s.BorderWidth(0, 1, 0, 0),
 		s.BorderColor(colorDivider),
-		s.Padding(16, 12),
+		s.Padding(0),
+		s.Gap(0),
+	)
+
+	stSidebarTitleBarDrag = s.Of(
+		s.Width(s.Fill),
+		s.NoShrink(true),
+	)
+
+	stSidebarBody = s.Of(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.MinHeight(0),
+		s.Padding(0, 12, 16, 12),
 		s.Gap(10),
 	)
 
@@ -94,6 +132,28 @@ var (
 		s.MinWidth(0),
 		s.Height(s.Fill),
 		s.Background(colorCanvasBg),
+	)
+
+	stMainDragBar = s.Of(
+		s.Width(s.Fill),
+		s.Height(28),
+		s.NoShrink(true),
+	)
+
+	stHomeDragOverlay = s.Of(
+		s.Position(s.Absolute),
+		s.Top(0),
+		s.Left(0),
+		s.Right(0),
+		s.Height(28),
+	)
+
+	stMappingDragOverlay = s.Of(
+		s.Position(s.Absolute),
+		s.Top(0),
+		s.Left(0),
+		s.Right(0),
+		s.Height(20),
 	)
 
 	stPageScroll = s.Of(
@@ -105,7 +165,7 @@ var (
 
 	stPageContainer = s.Of(
 		s.Width(s.Fill),
-		s.Padding(20, 24, 28, 24),
+		s.Padding(10, 24, 28, 24),
 		s.Gap(20),
 	)
 
@@ -174,6 +234,32 @@ var (
 		s.Radius(10),
 		s.Padding(12),
 		s.Gap(8),
+	)
+
+	// Interactive sidebar top connection status card (-> PageConnection).
+	stSidebarStatusCard = s.Of(
+		s.Width(s.Fill),
+		s.MinWidth(0),
+		s.Background(colorSubCardBg),
+		s.BorderWidth(1),
+		s.BorderColor(colorHairline),
+		s.Radius(10),
+		s.Padding(9, 10),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(6),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.985)),
+	)
+
+	stSidebarStatusCardHover = s.Of(
+		s.Background(colorCardBg),
+		s.BorderColor(colorKeycapBorder),
+	)
+
+	stSidebarStatusCardActive = s.Of(
+		s.Background(colorAccentBg),
+		s.BorderColor(colorAccentFg.Alpha(0.65)),
 	)
 
 	stNavItem = s.Of(
@@ -323,6 +409,7 @@ var (
 		s.Height(s.Fill),
 		s.Background(colorStudioStage),
 		s.Radius(16),
+		s.Overflow(s.Clip),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(12, 0),

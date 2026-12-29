@@ -619,8 +619,47 @@ func (a *App) hardwareDiagnosticsRow(c *ui.Context) {
 						})
 				})
 
-				// Waveform monitor preview inside diagnostics
-				a.liveWaveformBox()
+				// Home stage preview toggles (for verifying Unpaired Pairing Guide & Live Voice Waveform)
+				ui.Row().Style(stWrapRow).Children(func() {
+					ui.ButtonBase().
+						Label(a.t("Preview Unpaired Guide", "预览未配对引导")).
+						Style(stChip, s.Padding(6, 11), s.When(a.previewUnpaired.Get, stChipActive)).
+						OnClick(func() {
+							a.SetPreviewUnpaired(!a.previewUnpaired.Peek())
+						}).
+						Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								kDynIcon(kubaiRemote, 13, func() s.Color {
+									if a.previewUnpaired.Get() {
+										return colorAccentFg
+									}
+									return s.Palette.TextMuted
+								})
+								ui.Text(a.t("Preview Unpaired Guide", "预览未配对引导")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+							})
+						})
+
+					ui.ButtonBase().
+						Label(a.t("Simulate Voice Waveform", "模拟语音波形")).
+						Style(stChip, s.Padding(6, 11), s.When(a.previewVoiceWaveform.Get, stChipActive)).
+						OnClick(func() {
+							a.SetPreviewVoiceWaveform(!a.previewVoiceWaveform.Peek())
+						}).
+						Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								kDynIcon(kubaiAudioLines, 13, func() s.Color {
+									if a.previewVoiceWaveform.Get() {
+										return colorAccentFg
+									}
+									return s.Palette.TextMuted
+								})
+								ui.Text(a.t("Simulate Voice Waveform", "模拟语音波形")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+							})
+						})
+				})
+
+				// Apple Voice Memos compact waveform monitor preview inside diagnostics
+				a.voiceWaveformMonitor(true)
 			})
 		})
 	})

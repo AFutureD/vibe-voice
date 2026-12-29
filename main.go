@@ -19,6 +19,7 @@ import (
 	"xiaomi-remote/internal/uiapp"
 	"xiaomi-remote/modules/ble"
 	"xiaomi-remote/modules/macos"
+	"xiaomi-remote/modules/stage3d"
 )
 
 func localeForSetting(lang string) string {
@@ -71,7 +72,8 @@ func buildRuntime() (*bridge.Controller, *uiapp.App) {
 	}
 
 	ctrl := bridge.NewController(bleMgr, host, st)
-	app := uiapp.New(ctrl, strings.Join(initWarnings, " | "))
+	app := uiapp.New(ctrl, strings.Join(initWarnings, " | ")).
+		SetStage3DFactory(stage3d.NewStage)
 	return ctrl, app
 }
 
@@ -80,7 +82,10 @@ func main() {
 	debug.SetGCPercent(50)
 
 	ctrl, app := buildRuntime()
-	defer ctrl.Close()
+	defer func() {
+		_ = app.Close()
+		ctrl.Close()
+	}()
 
 	mygo.App.SetName("Xiaomi Remote")
 	mygo.App.SetLanguages("en", "zh-Hans")
@@ -144,6 +149,7 @@ func main() {
 		if trayMgr != nil {
 			trayMgr.Stop()
 		}
+		_ = app.Close()
 		ctrl.Close()
 		mygo.App.Quit()
 	}
@@ -157,6 +163,7 @@ func main() {
 		if trayMgr != nil {
 			trayMgr.Stop()
 		}
+		_ = app.Close()
 		ctrl.Close()
 	})
 
@@ -168,6 +175,7 @@ func main() {
 		if trayMgr != nil {
 			trayMgr.Destroy()
 		}
+		_ = app.Close()
 		ctrl.Close()
 	})
 
@@ -204,13 +212,14 @@ func main() {
 		ctrl.Start()
 
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Xiaomi Remote",
-			Width:     1060,
-			Height:    760,
-			MinWidth:  900,
-			MinHeight: 620,
-			StateKey:  "main",
-			Content:   ui.View(app.View),
+			Title:         "Xiaomi Remote",
+			Width:         1060,
+			Height:        760,
+			MinWidth:      900,
+			MinHeight:     620,
+			TitleBarStyle: mygo.TitleBarHiddenInset,
+			StateKey:      "main",
+			Content:       ui.View(app.View),
 		})
 
 		mainWin.OnClose(func(e *mygo.CloseEvent) {

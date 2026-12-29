@@ -128,11 +128,13 @@ func mergeUnifiedDevices(snap bridge.Snapshot) []unifiedDevice {
 	return res
 }
 
+// pageConnection renders the dedicated Remote Connection view opened by clicking
+// the sidebar top connection status card. Uses clean 1-layer Apple Settings depth.
 func (a *App) pageConnection(c *ui.Context) {
 	ui.Column().Style(stPageContainer).Children(func() {
 		a.pageHeader(
-			"Connection & Audio",
-			"连接与音频",
+			"Remote Connection",
+			"遥控器连接",
 			nil,
 		)
 
@@ -187,14 +189,11 @@ func (a *App) pageConnection(c *ui.Context) {
 			})
 		})
 
-		// Crisp Hero Remote Card
+		// Hero Remote Card (Kubai Color Remote icon, name, RC003 pill, battery, status, primary actions)
 		a.heroRemoteCard(c)
 
-		// Lower 2-column grid: Deduplicated Remotes | Visual Virtual Microphone Route & Gain
-		ui.Box().Style(stTwoColGrid).Children(func() {
-			a.devicesCard(c)
-			a.audioOutputCard(c)
-		})
+		// Canvas header + Single clean deduplicated device list (no Virtual Microphone duplication here)
+		a.devicesCard(c)
 	})
 }
 
@@ -278,7 +277,7 @@ func (a *App) heroRemoteCard(c *ui.Context) {
 											return "—"
 										}
 										return fmt.Sprintf("%d%%", dev.BatteryLevel)
-									}).Style(stMutedText, s.FontWeight(s.Medium))
+									}).Style(stMutedText, s.FontWeight(s.Medium), s.FontFeatures("tnum"))
 								})
 						})
 					})
@@ -460,122 +459,6 @@ func (a *App) heroRemoteCard(c *ui.Context) {
 				)
 			})
 		})
-
-		// Live Voice Audio Monitor: auto-appears ONLY while actively streaming voice
-		ui.Show(func() bool {
-			return a.snap.Get().VoiceStreaming
-		}, func() {
-			ui.Divider()
-			a.liveWaveformBox()
-		})
-	})
-}
-
-func (a *App) liveWaveformBox() {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(a.t("Live Voice Audio Monitor", "实时语音音频监测")).Style(stSectionTitle)
-				ui.Text(func() string {
-					snap := a.snap.Get()
-					lang := a.lang()
-					if snap.VoiceStreaming {
-						return fmt.Sprintf(tr(lang, "Streaming %.1fs", "语音传输中 %.1fs"), snap.VoiceDurationSec)
-					}
-					return tr(lang, "Idle", "空闲")
-				}).Style(
-					stPillBase,
-					s.Background(func() s.Color {
-						if a.snap.Get().VoiceStreaming {
-							return colorMiOrangeSoft
-						}
-						return colorMutedBg
-					}),
-					s.TextColor(func() s.Color {
-						if a.snap.Get().VoiceStreaming {
-							return colorMiOrange
-						}
-						return s.Palette.TextMuted
-					}),
-				)
-			})
-			ui.Text(func() string {
-				return fmt.Sprintf("RMS %.0f%%", a.snap.Get().VoiceRMS*100)
-			}).Style(stMonoMuted)
-		})
-
-		ui.Meter(func() float64 {
-			return float64(a.snap.Get().VoiceRMS)
-		}, 0, 1, &ui.MeterLevels{Warning: 0.7, Critical: 0.9}).
-			Label(a.t("Voice Level", "语音电平")).
-			Style(s.Width(s.Fill), s.Height(6))
-
-		// 64-bar live waveform visualizer using Element.Draw (Peek-only inside Draw!)
-		var waveEl ui.Element
-		ui.Box().Ref(&waveEl).
-			Style(
-				s.Width(s.Fill),
-				s.Height(64),
-				s.Radius(8),
-				s.Background(colorWaveformBg),
-				s.BorderWidth(1),
-				s.BorderColor(colorHairline),
-			).
-			Draw(func(p *ui.Painter, r ui.Rect) {
-				snap := a.snap.Peek()
-				bars := snap.Waveform
-				n := len(bars)
-				if n == 0 {
-					n = bridge.WaveformBars
-				}
-				padX := float32(8)
-				innerW := max(float32(1), r.W-padX*2)
-				barSlot := innerW / float32(n)
-				barW := max(float32(2), barSlot-2)
-				midY := r.Y + r.H/2
-
-				// Subtle center baseline
-				p.Fill(ui.Rect{X: r.X + padX, Y: midY - 0.5, W: innerW, H: 1}, colorDivider, 0)
-
-				activeColor := colorMiOrange
-				switch snap.VoiceWarning {
-				case "critical":
-					activeColor = colorDangerFg
-				case "warning":
-					activeColor = colorWarnFg
-				}
-
-				for i := 0; i < n; i++ {
-					var v float32
-					if i < len(bars) {
-						v = bars[i]
-					}
-					if v < 0 {
-						v = 0
-					} else if v > 1 {
-						v = 1
-					}
-					h := max(float32(3), v*(r.H-14))
-					col := colorWaveformIdleBar
-					if snap.VoiceStreaming || v > 0.02 {
-						col = activeColor
-					}
-					x := r.X + padX + float32(i)*barSlot + (barSlot-barW)/2
-					p.Fill(ui.Rect{X: x, Y: midY - h/2, W: barW, H: h}, col, barW/2)
-				}
-			})
-
-		ui.Effect(func() {
-			_ = a.snap.Get()
-			waveEl.Repaint()
-		})
-	})
-}
-
-func (a *App) telemetryTile(label func() string, value func() string) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 2), s.Gap(3)).Children(func() {
-		ui.Text(label).Style(stSmallMuted)
-		ui.Text(value).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 	})
 }
 
@@ -715,6 +598,13 @@ func (a *App) devicesCard(c *ui.Context) {
 				ui.Text(a.t("No Remotes Found", "未发现遥控器")).Style(stMutedText)
 			})
 		})
+	})
+}
+
+func (a *App) telemetryTile(label func() string, value func() string) {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 2), s.Gap(3)).Children(func() {
+		ui.Text(label).Style(stSmallMuted)
+		ui.Text(value).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 	})
 }
 

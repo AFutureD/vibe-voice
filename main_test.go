@@ -32,8 +32,21 @@ func TestMainViewComposition(t *testing.T) {
 	if !tt.HasText("Xiaomi Remote") {
 		t.Fatalf("expected app title in texts, got %q", tt.Texts())
 	}
-	if !tt.HasText("Connection & Audio") || !tt.HasText("Button Mapping") {
+	if !tt.HasText("Home") || !tt.HasText("Button Mapping") {
 		t.Fatalf("expected sidebar navigation items in texts, got %q", tt.Texts())
+	}
+	if !tt.HasText("Hold Home + Menu for 3s to pair") {
+		t.Fatalf("expected unpaired 3D Home pairing guidance, got %q", tt.Texts())
+	}
+	// Verify Home page has ZERO traditional UI buttons (only the 7 sidebar buttons: top status card + 6 nav items).
+	btnCount := 0
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleButton {
+			btnCount++
+		}
+	}
+	if btnCount != 7 {
+		t.Fatalf("expected strictly 7 buttons (sidebar status card + 6 nav items only) on Home stage, got %d", btnCount)
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked signal reads: %v", u)
@@ -289,7 +302,7 @@ func TestTrayMenuLabelsBilingual(t *testing.T) {
 		}
 	})
 
-	t.Run("Voice streaming title and warning indicator", func(t *testing.T) {
+	t.Run("Voice streaming keeps status bar icon-only while swapping icon and menu status", func(t *testing.T) {
 		snap := sampleConnectedSnapshot()
 		if got := formatTrayTitle(snap); got != "" {
 			t.Errorf("idle title = %q, want empty", got)
@@ -297,20 +310,20 @@ func TestTrayMenuLabelsBilingual(t *testing.T) {
 
 		snap.VoiceStreaming = true
 		snap.VoiceDurationSec = 12.9
-		if got := formatTrayTitle(snap); got != "● 12s" {
-			t.Errorf("streaming title = %q, want ● 12s", got)
+		if got := formatTrayTitle(snap); got != "" {
+			t.Errorf("streaming title = %q, want empty (icon-only menu bar)", got)
 		}
 
 		snap.VoiceWarning = "warning"
 		snap.VoiceDurationSec = 54.2
-		if got := formatTrayTitle(snap); got != "⚠ 54s" {
-			t.Errorf("warning title = %q, want ⚠ 54s", got)
+		if got := formatTrayTitle(snap); got != "" {
+			t.Errorf("warning title = %q, want empty (icon-only menu bar)", got)
 		}
 
 		snap.VoiceWarning = "critical"
 		snap.VoiceDurationSec = 58.1
-		if got := formatTrayTitle(snap); got != "⚠ 58s!" {
-			t.Errorf("critical title = %q, want ⚠ 58s!", got)
+		if got := formatTrayTitle(snap); got != "" {
+			t.Errorf("critical title = %q, want empty (icon-only menu bar)", got)
 		}
 
 		sig := traySignatureFromSnapshot(snap, "zh-Hans")
@@ -431,24 +444,22 @@ func TestTrayBuildMenuStructureAndThrottling(t *testing.T) {
 		t.Errorf("ZH available check_updates item = %+v, want label %q", item, "有新版本 v0.3.1…")
 	}
 
-	// Verify handleSnapshot does not schedule updates on high-frequency RMS/waveform ticks.
+	// Verify handleSnapshot does not schedule updates on high-frequency RMS/waveform/duration ticks.
 	m.appliedSig = connSig
 	m.pendingSig = connSig
-	m.appliedText = formatTrayTitle(connSnap)
-	m.pendingText = m.appliedText
 
 	tickSnap := connSnap.Clone()
 	tickSnap.VoiceRMS = 0.91
+	tickSnap.VoiceDurationSec = 15.4
 	tickSnap.Waveform[3] = 0.88
 	m.handleSnapshot(tickSnap)
 
 	m.mu.Lock()
 	scheduled := m.scheduled
 	dirtySig := m.dirtySig
-	dirtyText := m.dirtyText
 	m.mu.Unlock()
-	if scheduled || dirtySig || dirtyText {
-		t.Fatalf("expected no tray update on RMS/waveform tick, got scheduled=%v dirtySig=%v dirtyText=%v", scheduled, dirtySig, dirtyText)
+	if scheduled || dirtySig {
+		t.Fatalf("expected no tray update on RMS/waveform/duration tick, got scheduled=%v dirtySig=%v", scheduled, dirtySig)
 	}
 
 	// Verify handleUpdateChange updates availableVer and detects changes cleanly.

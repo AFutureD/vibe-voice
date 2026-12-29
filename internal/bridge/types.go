@@ -60,11 +60,46 @@ type LogEntry struct {
 	Message   string    `json:"message"`
 }
 
-// WaveformBars is the fixed number of normalized audio energy bars carried in Snapshot.Waveform.
-const WaveformBars = 64
+// WaveformBars is the fixed number of normalized audio energy bars carried in Snapshot.Waveform
+// and WaveformTelemetry.Bars (160 bars × 30 ms = 4.80 s rolling history).
+const WaveformBars = 160
+
+// WaveformBinSamples is the exact number of 16 kHz PCM samples accumulated per waveform bar
+// (480 samples = 30.0 ms/bar = 33.33 bars/sec, an exact 2× multiple of default 120B ADPCM frames).
+const WaveformBinSamples = 480
+
+// WaveformBarPeriodMs is the duration of one waveform bar in milliseconds (480 samples at 16 kHz).
+const WaveformBarPeriodMs = 30
 
 // MaxLogEntries is the bounded ring buffer capacity for Snapshot.Logs.
 const MaxLogEntries = 200
+
+// WaveformTelemetry is a fixed-size value snapshot of the live or frozen voice waveform,
+// designed for zero-allocation 60 fps UI rendering without contending with Controller.mu.
+//
+// Indexing contract for Bars:
+//   - Bars is always right-aligned in chronological order (oldest -> newest).
+//   - BarCount is the count of valid bars currently populated, in [0, WaveformBars],
+//     equal to min(Seq, WaveformBars).
+//   - Valid bars occupy Bars[WaveformBars-BarCount : WaveformBars]; earlier entries
+//     Bars[0 : WaveformBars-BarCount] are zero-padded.
+//   - When BarCount > 0, the newest bar (sequence number Seq) is at Bars[WaveformBars-1],
+//     and the bar with sequence number (Seq - age) for 0 <= age < BarCount is at
+//     Bars[WaveformBars-1-age].
+//   - Bars matches Snapshot.Waveform element-for-element.
+type WaveformTelemetry struct {
+	Bars        [WaveformBars]float32 // right-aligned oldest -> newest; valid slice is Bars[WaveformBars-BarCount : WaveformBars]
+	BarCount    int                   // number of valid bars in [0, WaveformBars], equal to min(Seq, WaveformBars)
+	Seq         uint64                // monotonic finalized 480-sample bar count in current/last session
+	Streaming   bool                  // true while voice streaming is active
+	StartedAt   time.Time             // timestamp when the current/last voice session started
+	LastBarAt   time.Time             // timestamp when the most recent bar (Seq) was finalized
+	DurationSec float64               // elapsed duration of the active or last voice session in seconds
+	Warning     string                // "", "warning" (>=53s), "critical" (>=57s)
+	RMS         float32               // latest normalized RMS amplitude in [0, 1]
+	Peak        float32               // latest normalized peak amplitude in [0, 1]
+	LevelDB     float32               // latest blended RMS/Peak level in dBFS [-120, 0]
+}
 
 // Snapshot is an immutable-by-convention deep value copy of the bridge state,
 // safe to read from UI signals and concurrent goroutines without locking.
@@ -78,10 +113,14 @@ type Snapshot struct {
 	ConnectedDevice *ConnectedRemoteInfo
 
 	VoiceStreaming   bool      `json:"voice_streaming"`
+	VoiceStartedAt   time.Time `json:"voice_started_at,omitempty"`
 	VoiceDurationSec float64   `json:"voice_duration_sec"`
 	VoiceWarning     string    `json:"voice_warning"` // "", "warning" (>=53s), "critical" (>=57s)
 	VoiceRMS         float32   `json:"voice_rms"`
-	Waveform         []float32 `json:"waveform"` // 64 recent normalized energy bars [0..1]
+	VoicePeak        float32   `json:"voice_peak"`
+	VoiceDB          float32   `json:"voice_db"`
+	Waveform         []float32 `json:"waveform"`     // 160 recent perceptual bars [0..1], right-aligned (oldest->newest)
+	WaveformSeq      uint64    `json:"waveform_seq"` // monotonic finalized bar count in current/last session
 	LastStopReason   string    `json:"last_stop_reason"`
 
 	OutputDevices []macos.AudioDevice `json:"output_devices"`

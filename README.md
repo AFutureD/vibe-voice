@@ -10,7 +10,7 @@ English | [简体中文](README.zh-CN.md)
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-13.0%2B%20arm64-black.svg)](#download--install)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg)](go.mod)
 [![MyGo 1.0](https://img.shields.io/badge/UI-MyGo%201.0-FF6900.svg)](https://mygo.run)
-[![Release v0.1.0](https://img.shields.io/github/v/release/AFutureD/xiaomi-remote-control-vide?label=Release&color=2EA44F)](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/tag/v0.1.0)
+[![Release v0.2.0](https://img.shields.io/github/v/release/AFutureD/xiaomi-remote-control-vide?label=Release&color=2EA44F)](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/tag/v0.2.0)
 
 <br />
 
@@ -20,7 +20,7 @@ English | [简体中文](README.zh-CN.md)
 
 ---
 
-**Xiaomi Remote** is a native macOS application built with **[MyGo 1.0](https://mygo.run)** (retained-tree native UI), **Go 1.27** core protocol/bridge packages, and **Swift** native modules (`CoreBluetooth`, `CoreAudio` / `AVAudioEngine`, `IOKit HID`, `CGEvent`) loaded directly on macOS via `purego` without cgo.
+**Xiaomi Remote** is a native macOS application built with **[MyGo 1.0](https://mygo.run)** (retained-tree native UI), **Go 1.27** core protocol/bridge packages, and **Swift** native modules (`CoreBluetooth`, `CoreAudio` / `AVAudioEngine`, `IOKit HID`, `CGEvent`, `SceneKit` / `Metal`) loaded directly on macOS via `purego` without cgo.
 
 ---
 
@@ -42,13 +42,15 @@ curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/lates
 
 ## Features
 
+- **Interactive 3D RC003 Home Showcase (`modules/stage3d`)** — Real-time **Metal 4×MSAA** SceneKit digital twin rendered directly into a zero-copy `IOSurface` / `native.Texture`, featuring a 360° bead-blasted frosted anodized aluminum unibody, ±45° pitch clamp, double-click upright reset, real-time physical button actuation, unpaired Home + Menu pairing glow guidance, and **0.0% idle CPU** usage.
+- **Apple Voice Memos–Style 60fps Live Waveform** — Perceptual dBFS metering (`internal/atvv`) and zero-allocation `WaveformTelemetry` (160 bars × 30 ms rolling window) drive a smooth 60fps scrolling waveform on both the Home stage and Voice Input view.
 - **BLE ATVV 16 kHz Voice Bridge** — Direct Swift `CoreBluetooth` transport for **Xiaomi Bluetooth Remote 2 (`RC001`)**, **Remote 2 Pro (`RC003`)**, and **`ARN9`** (low-nibble-first ADPCM) over the Android TV Voice GATT service (`AB5E0001-…`), with real-time 16 kHz IMA-ADPCM decoding, `[1, 2, 1] >> 2` smoothing, strict 4-step device admission, bounded auto-reconnect, and live Battery / Power-State telemetry (`180F` / `2A19` / `2BED`).
-- **CoreAudio Virtual Microphone Routing** — Routes decoded PCM audio directly to a targeted CoreAudio output device (`MiRemoteV 2ch` or `BlackHole 2ch`) with `0%–1000%` software gain, automatic virtual-mic unmute/audibility repair, and **zero changes to macOS system default devices**. The `AVAudioEngine` starts lazily on speech and auto-stops after `2.5s` of silence.
-- **Kernel `UserKeyMapping` & 12-Button Custom Mapping** — Applies kernel-level `IOHIDEventSystemClient` `UserKeyMapping` (`F5 → Fn/Globe` or `F5 → 0`, `Power → F20` to prevent accidental sleep, automatically cleared on exit) paired with customizable **Single / Double / Long / Hold** actions across all 12 ordinary buttons via native cascading menus and an interactive, pixel-accurate Blender 3D **RC003** remote preview.
+- **CoreAudio Virtual Microphone Routing** — Routes decoded PCM audio directly to a targeted CoreAudio output device (`MiRemoteV 2ch` or `BlackHole 2ch`) configured right inside **Voice Input**, with `0%–1000%` software gain, automatic virtual-mic unmute/audibility repair, and **zero changes to macOS system default devices**. The `AVAudioEngine` starts lazily on speech and auto-stops after `2.5s` of silence.
+- **Kernel `UserKeyMapping` & 12-Button Custom Mapping** — Applies kernel-level `IOHIDEventSystemClient` `UserKeyMapping` (`F5 → Fn/Globe` or `F5 → 0`, `Power → F20` to prevent accidental sleep, automatically cleared on exit) paired with customizable **Single / Double / Long / Hold** actions across all 12 ordinary buttons via native cascading menus and a pixel-accurate Blender 3D **RC003** remote preview.
 - **Two Dictation Trigger Modes**:
   - **Hold to Dictate** — Hardware-level kernel `Fn/Globe` passthrough (or modifier hold) for press-and-hold apps such as macOS Dictation and Vokie.
   - **Tap to Toggle** — Software trigger synthesis with a **`150 ms` pre-roll buffer** (so leading syllables are never clipped while dictation activates) and **`750 ms` max tail drain** before releasing the session—ideal for toggle-based tools like Typeless.
-- **Native Menu Bar Background Mode & Optimized Footprint** — Closing the main window hides cleanly into the macOS Menu Bar (and hides the Dock icon) while keeping BLE voice streaming, CoreAudio routing, and HID remapping alive at an optimized idle footprint (**~56 MB** memory, **0** idle timer/HAL wakeups).
+- **Seamless macOS Window Chrome & Icon-Only Menu Bar Mode** — Full-height `TitleBarHiddenInset` sidebar window with draggable top regions and an interactive sidebar connection card leading to the dedicated Remote Connection view. Closing the main window hides cleanly into a pure icon-only macOS Menu Bar status item (and hides the Dock icon) while keeping BLE voice streaming, CoreAudio routing, and HID remapping alive at an optimized idle footprint (**~56 MB** memory, **0** idle timer/HAL wakeups).
 - **Opt-In Local WAV Recordings, Usage Analytics & Live Bilingual UI** — Optional local 16 kHz mono WAV recordings with SHA-256 manifests and in-app playback, local usage statistics with a **12-week activity heatmap**, built-in **English / 简体中文** live switching, and Sparkle-style MyGo auto-updates.
 
 ---
@@ -76,12 +78,13 @@ curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/lates
 ├── mygo.json                        # MyGo 1.0 bundle config, macOS Info.plist & auto-update manifest
 ├── modules/
 │   ├── ble/                         # Swift CoreBluetooth native module (//mygo:native, purego)
-│   └── macos/                       # Swift macOS host module (CoreAudio, IOKit HID, VoiceKeyMapper, CGEvent)
+│   ├── macos/                       # Swift macOS host module (CoreAudio, IOKit HID, VoiceKeyMapper, CGEvent)
+│   └── stage3d/                     # Swift SceneKit/Metal 4×MSAA 3D RC003 zero-copy IOSurface stage module
 ├── internal/
-│   ├── atvv/                        # ATVV GATT codecs, IMA-ADPCM decoder, 4-step admission & HID gestures
-│   ├── bridge/                      # Controller, Snapshot state, RecoveryBudget, Fn-tap pre-roll & drain
+│   ├── atvv/                        # ATVV GATT codecs, IMA-ADPCM decoder, dBFS metering, admission & HID gestures
+│   ├── bridge/                      # Controller, Snapshot & WaveformTelemetry, RecoveryBudget, Fn-tap pre-roll/drain
 │   ├── store/                       # Atomic JSON settings/stats, action presets, 16 kHz WAV recording store
-│   └── uiapp/                       # MyGo 1.0 reactive UI (6 pages), Kubai Icons, embedded 3D RC003 asset
+│   └── uiapp/                       # MyGo 1.0 reactive UI (3D Home, 60fps waveform, TitleBarHiddenInset), Kubai Icons
 ├── assets/
 │   └── blender/                     # Parametric Blender RC003 model, measurements, Cycles Metal renders & anchors
 ├── Docs/
@@ -104,7 +107,7 @@ curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/lates
 
 - **macOS 13.0+** (Apple Silicon `arm64` recommended)
 - **Go 1.27+** (`go tool mygo` is pinned via [`go.mod`](go.mod))
-- **Xcode Command Line Tools / Swift 6 toolchain** (to build `modules/ble` and `modules/macos`)
+- **Xcode Command Line Tools / Swift 6 toolchain** (to build `modules/ble`, `modules/macos`, and `modules/stage3d`)
 
 ### Commands
 
@@ -115,6 +118,7 @@ go tool mygo dev
 # Validate Swift native module contracts, builds & Go bindings
 go tool mygo native check ./modules/ble
 go tool mygo native check ./modules/macos
+go tool mygo native check ./modules/stage3d
 
 # Run MyGo static analysis
 go tool mygo vet .

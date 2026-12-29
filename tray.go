@@ -224,24 +224,11 @@ func trayIconStateFromSignature(sig traySignature) trayIconState {
 	return trayIconDisconnected
 }
 
-// formatTrayTitle builds the compact status-bar text shown next to the icon during active voice streaming.
-// It uses whole seconds so updates occur at most at 1Hz and never rebuild NSMenu.
-func formatTrayTitle(snap bridge.Snapshot) string {
-	if !snap.VoiceStreaming {
-		return ""
-	}
-	secs := max(0, int(snap.VoiceDurationSec))
-	switch snap.VoiceWarning {
-	case "critical":
-		return fmt.Sprintf("⚠ %ds!", secs)
-	case "warning":
-		return fmt.Sprintf("⚠ %ds", secs)
-	default:
-		if snap.VoiceWarning != "" {
-			return fmt.Sprintf("⚠ %ds", secs)
-		}
-		return fmt.Sprintf("● %ds", secs)
-	}
+// formatTrayTitle returns an empty string so the macOS Menu Bar status item stays
+// strictly icon-only at all times (including during active voice streaming) and never
+// shifts adjacent menu bar items.
+func formatTrayTitle(_ bridge.Snapshot) string {
+	return ""
 }
 
 func formatTrayDeviceLabel(sig traySignature) string {
@@ -451,11 +438,8 @@ type trayManager struct {
 	availableVer string
 	appliedSig   traySignature
 	appliedIcon  trayIconState
-	appliedText  string
 	pendingSig   traySignature
-	pendingText  string
 	dirtySig     bool
-	dirtyText    bool
 	scheduled    bool
 	stopped      bool
 	destroyed    bool
@@ -499,9 +483,7 @@ func newTrayManager(ctrl *bridge.Controller, onOpenWindow, onQuit func(), update
 		availableVer:    availableVer,
 		appliedSig:      initialSig,
 		appliedIcon:     initialIcon,
-		appliedText:     initialTitle,
 		pendingSig:      initialSig,
-		pendingText:     initialTitle,
 	}
 
 	tray, err := mygo.NewTray(mygo.TrayOptions{
@@ -622,23 +604,14 @@ func (m *trayManager) handleSnapshot(snap bridge.Snapshot) {
 
 	sig := traySignatureFromSnapshot(snap, m.sysLocale)
 	sig.AvailableVersion = m.availableVer
-	title := formatTrayTitle(snap)
 
-	sigChanged := sig != m.pendingSig
-	titleChanged := title != m.pendingText
-	if !sigChanged && !titleChanged {
+	if sig == m.pendingSig {
 		m.mu.Unlock()
 		return
 	}
 
-	if sigChanged {
-		m.pendingSig = sig
-		m.dirtySig = true
-	}
-	if titleChanged {
-		m.pendingText = title
-		m.dirtyText = true
-	}
+	m.pendingSig = sig
+	m.dirtySig = true
 
 	if m.scheduled {
 		m.mu.Unlock()
@@ -687,24 +660,18 @@ func (m *trayManager) handleUpdateChange() {
 func (m *trayManager) applyPendingOnMain() {
 	for {
 		m.mu.Lock()
-		if m.stopped || m.destroyed || (!m.dirtySig && !m.dirtyText) {
+		if m.stopped || m.destroyed || !m.dirtySig {
 			m.scheduled = false
 			m.mu.Unlock()
 			return
 		}
 		sig := m.pendingSig
-		title := m.pendingText
 		updateSig := m.dirtySig && sig != m.appliedSig
-		updateText := m.dirtyText && title != m.appliedText
 		prevIcon := m.appliedIcon
 		m.dirtySig = false
-		m.dirtyText = false
 		if updateSig {
 			m.appliedSig = sig
 			m.appliedIcon = trayIconStateFromSignature(sig)
-		}
-		if updateText {
-			m.appliedText = title
 		}
 		tray := m.tray
 		m.mu.Unlock()
@@ -720,9 +687,6 @@ func (m *trayManager) applyPendingOnMain() {
 			labels := formatTrayMenuLabels(sig)
 			tray.SetToolTip(labels.ToolTip)
 			tray.SetMenu(m.buildMenu(sig))
-		}
-		if updateText {
-			tray.SetTitle(title)
 		}
 	}
 }

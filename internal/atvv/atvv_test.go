@@ -342,6 +342,116 @@ func TestIMAADPCMAndAudioDSP(t *testing.T) {
 	}
 }
 
+func TestComputePCMStatsAndVoiceMetering(t *testing.T) {
+	// Empty & silence
+	if st := ComputePCMStats(nil); st.RMS != 0 || st.Peak != 0 {
+		t.Fatalf("empty PCMStats = %+v, want zero", st)
+	}
+	silence := make([]int16, 480)
+	if st := ComputePCMStats(silence); st.RMS != 0 || st.Peak != 0 {
+		t.Fatalf("silence PCMStats = %+v, want zero", st)
+	}
+
+	// Full-scale negative DC (-32768 must not overflow int16 negation)
+	fullNeg := make([]int16, 480)
+	for i := range fullNeg {
+		fullNeg[i] = -32768
+	}
+	stFull := ComputePCMStats(fullNeg)
+	if stFull.RMS != 1.0 || stFull.Peak != 1.0 {
+		t.Fatalf("full-scale -32768 PCMStats = %+v, want {1, 1}", stFull)
+	}
+
+	// 440 Hz test tone (0.15 amplitude -> rms ~0.106, peak ~0.15)
+	tone := GenerateTestTone440Hz()
+	stTone := ComputePCMStats(tone)
+	if math.Abs(float64(stTone.RMS-ComputeRMS(tone))) > 1e-6 {
+		t.Fatalf("ComputePCMStats.RMS (%f) != ComputeRMS (%f)", stTone.RMS, ComputeRMS(tone))
+	}
+	if stTone.RMS < 0.10 || stTone.RMS > 0.115 {
+		t.Fatalf("tone RMS = %f, want ~0.106", stTone.RMS)
+	}
+	if stTone.Peak < 0.145 || stTone.Peak > 0.155 {
+		t.Fatalf("tone Peak = %f, want ~0.150", stTone.Peak)
+	}
+
+	// NormalizeVoiceLevel calibration points
+	dbToLin := func(db float64) float32 {
+		return float32(math.Pow(10.0, db/20.0))
+	}
+
+	if got := NormalizeVoiceLevel(0, 0); got != 0 {
+		t.Fatalf("silence NormalizeVoiceLevel = %f, want 0", got)
+	}
+	if got := NormalizeVoiceLevel(dbToLin(-60), dbToLin(-52)); got != 0 {
+		t.Fatalf("room floor NormalizeVoiceLevel = %f, want 0", got)
+	}
+	if got := NormalizeVoiceLevel(dbToLin(-38), dbToLin(-28)); got < 0.18 || got > 0.28 {
+		t.Fatalf("soft whisper NormalizeVoiceLevel = %f, want ~0.22", got)
+	}
+	if got := NormalizeVoiceLevel(dbToLin(-24), dbToLin(-14)); got < 0.45 || got > 0.62 {
+		t.Fatalf("normal speech NormalizeVoiceLevel = %f, want ~0.53", got)
+	}
+	if got := NormalizeVoiceLevel(stTone.RMS, stTone.Peak); got < 0.52 || got > 0.66 {
+		t.Fatalf("440Hz tone NormalizeVoiceLevel = %f, want ~0.59", got)
+	}
+	if got := NormalizeVoiceLevel(dbToLin(-14), dbToLin(-4)); got < 0.72 || got > 0.86 {
+		t.Fatalf("emphatic speech NormalizeVoiceLevel = %f, want ~0.80", got)
+	}
+	if got := NormalizeVoiceLevel(1.0, 1.0); got != 1.0 {
+		t.Fatalf("full-scale NormalizeVoiceLevel = %f, want 1.0", got)
+	}
+
+	// Monotonicity across [-56, 0] dBFS
+	prev := float32(-1)
+	for db := -56.0; db <= 0.0; db += 2.0 {
+		lin := dbToLin(db)
+		cur := NormalizeVoiceLevel(lin, lin)
+		if cur < prev {
+			t.Fatalf("NormalizeVoiceLevel not monotonic at %.1f dBFS: %f < %f", db, cur, prev)
+		}
+		prev = cur
+	}
+
+	// Out-of-range & NaN safety
+	if got := NormalizeVoiceLevel(-1, float32(math.NaN())); got != 0 {
+		t.Fatalf("NaN/negative NormalizeVoiceLevel = %f, want 0", got)
+	}
+	if got := NormalizeVoiceLevel(2.5, 3.0); got != 1.0 {
+		t.Fatalf("above-1 NormalizeVoiceLevel = %f, want 1.0", got)
+	}
+
+	// SmoothVoiceLevel asymmetric envelope: 0.85 attack / 0.55 release
+	atk := SmoothVoiceLevel(0.0, 1.0)
+	if math.Abs(float64(atk-0.85)) > 1e-5 {
+		t.Fatalf("attack SmoothVoiceLevel(0, 1) = %f, want 0.85", atk)
+	}
+	rel := SmoothVoiceLevel(1.0, 0.0)
+	if math.Abs(float64(rel-0.45)) > 1e-5 {
+		t.Fatalf("release SmoothVoiceLevel(1, 0) = %f, want 0.45", rel)
+	}
+	// Attack moves 0.85 of delta while release moves 0.55 of delta (gentler decay)
+	attackDelta := atk - 0.0
+	releaseDelta := 1.0 - rel
+	if !(attackDelta > releaseDelta) {
+		t.Fatalf("expected faster attack (%f) than release (%f)", attackDelta, releaseDelta)
+	}
+	rel2 := SmoothVoiceLevel(rel, 0.0)
+	if !(rel2 < rel && rel2 > 0) {
+		t.Fatalf("expected monotonic release decay: rel=%f rel2=%f", rel, rel2)
+	}
+
+	// Zero-allocation verification on DSP hot path
+	bin := tone[:480]
+	if allocs := testing.AllocsPerRun(100, func() {
+		st := ComputePCMStats(bin)
+		lvl := NormalizeVoiceLevel(st.RMS, st.Peak)
+		_ = SmoothVoiceLevel(0.25, lvl)
+	}); allocs != 0 {
+		t.Fatalf("DSP metering hot path allocated %.1f allocs/run, want 0", allocs)
+	}
+}
+
 func TestParseHIDReport(t *testing.T) {
 	// Non-reportID-1 rejected
 	if _, ok := ParseHIDReport(2, []byte{0x28, 0x00, 0, 0, 0, 0}); ok {

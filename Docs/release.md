@@ -24,7 +24,7 @@ Push tag v<version>
   ├─ 原生模块检查 + mygo vet + go test -race
   ├─ 导入 Developer ID .p12 证书到临时 Keychain + 配置 notarytool (.p8)
   ├─ go tool mygo build -platform darwin/arm64 -sign "$SIGNING_IDENTITY" -upload
-  │    ├─ 编译 Go + Swift 原生模块 (modules/ble, modules/macos)
+  │    ├─ 编译 Go + Swift 原生模块 (modules/ble, modules/macos, modules/stage3d)
   │    ├─ Developer ID 签名 + Apple 公证 (Notarization) + Staple 票据
   │    ├─ 生成 .dmg / .tar.gz / 最近 3 版 bsdiff .delta 增量补丁
   │    ├─ 使用 MYGO_UPDATER_PRIVATE_KEY 计算 Ed25519 signature & signature2
@@ -157,6 +157,7 @@ Push tag v<version>
 ```bash
 go tool mygo native check ./modules/ble
 go tool mygo native check ./modules/macos
+go tool mygo native check ./modules/stage3d
 go tool mygo vet .
 CGO_ENABLED=0 go test -race -count=1 ./...
 ```
@@ -209,7 +210,7 @@ git push origin v0.2.0-beta.1
 
 - **运行环境**：`macos-latest`（`needs: prepare-release`，`timeout-minutes: 45`）
 - **关键动作**：
-  1. **Verify toolchain, native modules & tests**：打印 `go` / `xcodebuild` / `swift` 版本，运行 `mygo native check ./modules/ble`、`mygo native check ./modules/macos`、`mygo vet .` 与 `CGO_ENABLED=0 go test -race -count=1 ./...`。
+  1. **Verify toolchain, native modules & tests**：打印 `go` / `xcodebuild` / `swift` 版本，运行 `mygo native check ./modules/ble`、`mygo native check ./modules/macos`、`mygo native check ./modules/stage3d`、`mygo vet .` 与 `CGO_ENABLED=0 go test -race -count=1 ./...`。
   2. **Import Developer ID certificate & configure Apple notarization**：
      - 校验 6 个必填 Secrets 均非空；
      - 在 `$RUNNER_TEMP/signing.keychain-db` 创建随机密码临时 Keychain 并设为默认，导入 `.p12` 并执行 `security set-key-partition-list -S apple-tool:,apple:` 防止非交互签名弹窗卡死；

@@ -67,6 +67,7 @@ jobs:
           swift --version
           go tool mygo native check ./modules/ble
           go tool mygo native check ./modules/macos
+          go tool mygo native check ./modules/stage3d
           go tool mygo vet .
           CGO_ENABLED=0 go test -race -count=1 ./...
 

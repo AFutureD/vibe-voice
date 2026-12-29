@@ -1426,3 +1426,199 @@ func TestAudioFrameBroadcastThrottlingPreservesAllPCM(t *testing.T) {
 		t.Fatalf("expected 1 throttled subscriber broadcast for 10 frames within 50ms window, got %d", got)
 	}
 }
+
+func TestWaveformTelemetryBinningRingWrapResetAndZeroAlloc(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	mgr := newFakeBLEManager()
+	host := newFakeMacOSHost()
+	dev := newFakeRC003Device("rc-wave", "Xiaomi Bluetooth Remote 2 Pro", "RC003")
+	dev.onWrite = func(svc, ch string, data []byte, withResp bool) {
+		if len(data) > 0 && data[0] == atvv.OpcodeGetCaps {
+			dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x0B, 0x01, 0x00, 0x03, 0x03, 0x00, 0x78})
+		}
+	}
+	mgr.devices[dev.id] = dev
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advanceNow := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	ctrl := NewController(mgr, host, st, Options{
+		Now:                    getNow,
+		PermissionPollInterval: -1,
+		VoiceTickInterval:      10 * time.Millisecond,
+	})
+	defer ctrl.Close()
+	ctrl.Start()
+
+	// Initial idle telemetry
+	wt0 := ctrl.WaveformTelemetry()
+	if wt0.Streaming || wt0.Seq != 0 || wt0.BarCount != 0 || wt0.RMS != 0 {
+		t.Fatalf("unexpected initial WaveformTelemetry: %+v", wt0)
+	}
+
+	ctrl.Connect(dev.id)
+	waitForCondition(t, time.Second, func() bool { return ctrl.Snapshot().Phase == PhaseReady }, "ready")
+
+	// 1. Start voice streaming -> Streaming=true, StartedAt populated, clean zero bars.
+	session1Start := getNow()
+	dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x04, 0x01, 0x02, 0x01})
+	waitForCondition(t, time.Second, func() bool { return ctrl.WaveformTelemetry().Streaming }, "streaming true")
+
+	wt := ctrl.WaveformTelemetry()
+	snap := ctrl.Snapshot()
+	if !wt.StartedAt.Equal(session1Start) || !snap.VoiceStartedAt.Equal(session1Start) {
+		t.Fatalf("StartedAt mismatch: telemetry=%v snap=%v want=%v", wt.StartedAt, snap.VoiceStartedAt, session1Start)
+	}
+	if wt.Seq != 0 || wt.BarCount != 0 || !wt.LastBarAt.IsZero() {
+		t.Fatalf("expected clean session start telemetry, got Seq=%d BarCount=%d LastBarAt=%v", wt.Seq, wt.BarCount, wt.LastBarAt)
+	}
+
+	// 2. Single 120B ADPCM frame = 240 samples (< WaveformBinSamples=480) -> Seq stays 0.
+	loudFrame := bytes.Repeat([]byte{0x7A}, 120)
+	dev.emitNotify(atvv.ServiceATVV, atvv.CharAudio, loudFrame)
+	waitForCondition(t, time.Second, func() bool { return host.AudioStats().WrittenSamples >= 240 }, "240 samples written")
+
+	wt = ctrl.WaveformTelemetry()
+	if wt.Seq != 0 || wt.BarCount != 0 {
+		t.Fatalf("240 samples should not finalize a 480-sample bar yet, got Seq=%d BarCount=%d", wt.Seq, wt.BarCount)
+	}
+	if wt.RMS <= 0 {
+		t.Fatalf("expected live RMS > 0 after first 240-sample frame, got %f", wt.RMS)
+	}
+
+	// 3. Second 120B ADPCM frame -> 480 samples total -> exactly 1 bar emitted!
+	advanceNow(30 * time.Millisecond)
+	firstBarTime := getNow()
+	dev.emitNotify(atvv.ServiceATVV, atvv.CharAudio, loudFrame)
+	waitForCondition(t, time.Second, func() bool { return ctrl.WaveformTelemetry().Seq == 1 }, "Seq == 1 after 480 samples")
+
+	wt = ctrl.WaveformTelemetry()
+	if wt.BarCount != 1 || wt.Bars[WaveformBars-1] <= 0 || wt.Bars[WaveformBars-2] != 0 {
+		t.Fatalf("expected 1 right-aligned bar at Bars[%d], got BarCount=%d last=%f prev=%f",
+			WaveformBars-1, wt.BarCount, wt.Bars[WaveformBars-1], wt.Bars[WaveformBars-2])
+	}
+	if !wt.LastBarAt.Equal(firstBarTime) {
+		t.Fatalf("LastBarAt = %v, want %v", wt.LastBarAt, firstBarTime)
+	}
+	snap = ctrl.Snapshot()
+	if snap.WaveformSeq != 1 || len(snap.Waveform) != WaveformBars || snap.Waveform[WaveformBars-1] != wt.Bars[WaveformBars-1] {
+		t.Fatalf("Snapshot waveform out of sync with Telemetry: snapSeq=%d snapLast=%f wtLast=%f",
+			snap.WaveformSeq, snap.Waveform[WaveformBars-1], wt.Bars[WaveformBars-1])
+	}
+
+	// 4. Stream past WaveformBars (160) to verify ring wrap: send 175 more bins (350 frames = 176 total bins).
+	// Finish with 20 silent bins (after resetting decoder via AUDIO_SYNC to 0,0) so we can verify chronological ordering.
+	for range 155 {
+		advanceNow(30 * time.Millisecond)
+		dev.emitNotify(atvv.ServiceATVV, atvv.CharAudio, loudFrame)
+		dev.emitNotify(atvv.ServiceATVV, atvv.CharAudio, loudFrame)
+	}
+	// Reset decoder to silent state (predictor=0, stepIndex=0) and send 20 quiet bins (bytes 0x08/0x80 oscillates near 0).
+	dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+	quietFrame := bytes.Repeat([]byte{0x08}, 120)
+	for range 20 {
+		advanceNow(30 * time.Millisecond)
+		dev.emitNotify(atvv.ServiceATVV, atvv.CharAudio, quietFrame)
+		dev.emitNotify(atvv.ServiceATVV, atvv.CharAudio, quietFrame)
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return ctrl.WaveformTelemetry().Seq == 176
+	}, "Seq == 176 after ring wrap")
+
+	wt = ctrl.WaveformTelemetry()
+	if wt.BarCount != WaveformBars {
+		t.Fatalf("BarCount = %d after 176 bars, want %d", wt.BarCount, WaveformBars)
+	}
+	// Oldest retained bar (Bars[0]) came from the loud section; newest bar (Bars[WaveformBars-1]) came from quiet section.
+	if wt.Bars[0] <= 0.5 || wt.Bars[WaveformBars-1] >= wt.Bars[0] {
+		t.Fatalf("expected loud older bar and decayed quiet newest bar after ring wrap, got oldest=%f newest=%f",
+			wt.Bars[0], wt.Bars[WaveformBars-1])
+	}
+	snap = ctrl.Snapshot()
+	if snap.WaveformSeq != 176 {
+		t.Fatalf("Snapshot.WaveformSeq = %d, want 176", snap.WaveformSeq)
+	}
+	for i := range WaveformBars {
+		if snap.Waveform[i] != wt.Bars[i] {
+			t.Fatalf("Snapshot.Waveform[%d] (%f) != WaveformTelemetry.Bars[%d] (%f)", i, snap.Waveform[i], i, wt.Bars[i])
+		}
+	}
+
+	// 5. Verify warning state mirrors into WaveformTelemetry.
+	advanceNow(50 * time.Second) // total > 55s -> warning
+	waitForCondition(t, time.Second, func() bool {
+		return ctrl.WaveformTelemetry().Warning == "warning"
+	}, "WaveformTelemetry warning at >=53s")
+	advanceNow(4 * time.Second) // total > 59s -> critical
+	waitForCondition(t, time.Second, func() bool {
+		return ctrl.WaveformTelemetry().Warning == "critical"
+	}, "WaveformTelemetry critical at >=57s")
+
+	// 6. Zero allocations and zero c.mu contention for WaveformTelemetry() while streaming!
+	ctrl.mu.Lock()
+	var sink WaveformTelemetry
+	allocs := testing.AllocsPerRun(100, func() {
+		sink = ctrl.WaveformTelemetry()
+	})
+	ctrl.mu.Unlock()
+	if allocs != 0 {
+		t.Fatalf("Controller.WaveformTelemetry() allocated %.1f allocs/run, want 0", allocs)
+	}
+	if sink.Seq != 176 {
+		t.Fatalf("unexpected sink.Seq = %d", sink.Seq)
+	}
+
+	// 7. Stop voice streaming -> Streaming=false, Warning="", RMS=0, frozen bars preserved!
+	savedBars := wt.Bars
+	dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x00, 0x00})
+	waitForCondition(t, time.Second, func() bool { return !ctrl.WaveformTelemetry().Streaming }, "streaming stopped")
+
+	wtStopped := ctrl.WaveformTelemetry()
+	if wtStopped.Streaming || wtStopped.Warning != "" || wtStopped.RMS != 0 {
+		t.Fatalf("unexpected stopped telemetry: Streaming=%v Warning=%q RMS=%f",
+			wtStopped.Streaming, wtStopped.Warning, wtStopped.RMS)
+	}
+	if wtStopped.Seq != 176 || wtStopped.BarCount != WaveformBars || wtStopped.Bars != savedBars {
+		t.Fatalf("stopVoiceStreaming must preserve frozen waveform history: Seq=%d BarCount=%d",
+			wtStopped.Seq, wtStopped.BarCount)
+	}
+
+	// 8. Start a NEW voice session -> clean reset of Bars, BarCount, Seq, StartedAt, LastBarAt.
+	advanceNow(2 * time.Second)
+	session2Start := getNow()
+	dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x04, 0x01, 0x02, 0x02})
+	waitForCondition(t, time.Second, func() bool {
+		cur := ctrl.WaveformTelemetry()
+		return cur.Streaming && cur.Seq == 0
+	}, "new voice session reset")
+
+	wtReset := ctrl.WaveformTelemetry()
+	if wtReset.BarCount != 0 || wtReset.Seq != 0 || !wtReset.LastBarAt.IsZero() || !wtReset.StartedAt.Equal(session2Start) {
+		t.Fatalf("unexpected telemetry after new session reset: %+v", wtReset)
+	}
+	for i, v := range wtReset.Bars {
+		if v != 0 {
+			t.Fatalf("expected zeroed Bars[%d] after new session reset, got %f", i, v)
+		}
+	}
+	snapReset := ctrl.Snapshot()
+	if snapReset.WaveformSeq != 0 || !snapReset.VoiceStartedAt.Equal(session2Start) {
+		t.Fatalf("unexpected Snapshot after new session reset: seq=%d startedAt=%v",
+			snapReset.WaveformSeq, snapReset.VoiceStartedAt)
+	}
+}

@@ -2,7 +2,7 @@
   "name": "Xiaomi Remote",
   "slug": "xiaomi-remote",
   "identifier": "app.huanan.vibevoice",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "copyright": "© 2026 Huanan Dong",
   "license": "MIT",
   "out": "build",

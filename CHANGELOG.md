@@ -2,6 +2,19 @@
 
 All notable changes to **Xiaomi Remote** are documented in this file.
 
+## 0.2.0
+
+Interactive 3D RC003 Home showcase, Apple Voice Memos–style live waveform, and seamless native macOS window chrome.
+
+### Added
+- **Interactive 3D Xiaomi RC003 Home Showcase (`modules/stage3d`)**: Real-time Metal 4×MSAA SceneKit rendering directly into a zero-copy `IOSurface` / `native.Texture` with a 360° bead-blasted frosted anodized aluminum unibody, smooth orbit inertia with ±45° pitch clamping, double-click upright reset, real-time physical button actuation, unpaired Home + Menu pairing glow guidance, and **0.0% idle CPU** usage.
+- **Apple Voice Memos–Style 60fps Live Waveform**: Perceptual dBFS metering in `internal/atvv` paired with zero-allocation `WaveformTelemetry` (160 bars × 30 ms rolling history) for silky 60fps scrolling voice waveforms with time ticks and live duration display.
+- **Seamless `TitleBarHiddenInset` Window Chrome**: Full-height macOS sidebar window with `TitleBarHiddenInset` styling and naturally draggable top regions across both sidebar and content areas.
+
+### Improved
+- **Streamlined Navigation & Audio Routing**: Clicking the interactive sidebar connection card now opens a dedicated **Remote Connection** view; **Virtual Microphone** selection lives directly inside **Voice Input** for faster audio setup.
+- **Pure Icon-Only Menu Bar Item**: Simplified the macOS Menu Bar status item to a clean icon-only indicator while preserving full dropdown status and quick controls.
+
 ## 0.1.0
 
 Initial macOS release of Xiaomi Remote.

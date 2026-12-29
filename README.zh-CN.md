@@ -10,7 +10,7 @@
 [![Platform: macOS arm64](https://img.shields.io/badge/macOS-13.0%2B%20arm64-black.svg)](#下载与安装)
 [![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg)](go.mod)
 [![MyGo 1.0](https://img.shields.io/badge/UI-MyGo%201.0-FF6900.svg)](https://mygo.run)
-[![Release v0.1.0](https://img.shields.io/github/v/release/AFutureD/xiaomi-remote-control-vide?label=Release&color=2EA44F)](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/tag/v0.1.0)
+[![Release v0.2.0](https://img.shields.io/github/v/release/AFutureD/xiaomi-remote-control-vide?label=Release&color=2EA44F)](https://github.com/AFutureD/xiaomi-remote-control-vide/releases/tag/v0.2.0)
 
 <br />
 
@@ -20,7 +20,7 @@
 
 ---
 
-**Xiaomi Remote** 是一款专为 macOS 打造的原生桌面应用，基于 **[MyGo 1.0](https://mygo.run)** 保留树原生 UI、**Go 1.27** 协议与桥接核心以及 **Swift** 原生系统模块（`CoreBluetooth`、`CoreAudio` / `AVAudioEngine`、`IOKit HID`、`CGEvent`）构建，在 macOS 上通过 `purego` 零 cgo 直接桥接原生能力。
+**Xiaomi Remote** 是一款专为 macOS 打造的原生桌面应用，基于 **[MyGo 1.0](https://mygo.run)** 保留树原生 UI、**Go 1.27** 协议与桥接核心以及 **Swift** 原生系统模块（`CoreBluetooth`、`CoreAudio` / `AVAudioEngine`、`IOKit HID`、`CGEvent`、`SceneKit` / `Metal`）构建，在 macOS 上通过 `purego` 零 cgo 直接桥接原生能力。
 
 ---
 
@@ -42,13 +42,15 @@ curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/lates
 
 ## 核心功能
 
+- **交互式 3D RC003 首页舞台（`modules/stage3d`）** — 基于 **Metal 4×MSAA** SceneKit 与零拷贝 `IOSurface` / `native.Texture` 实时渲染小米遥控器 2 Pro 3D 数字孪生：360° 喷砂阳极氧化铝机身、±45° 俯仰限位、双击回正、真实物理按键按压反馈、未配对时 Home + Menu 呼吸发光引导，以及静止态 **0.0% CPU** 占用。
+- **Apple 语音备忘录风格 60fps 实时波形** — `internal/atvv` 感知 dBFS 电平计量配合零分配 `WaveformTelemetry`（160 柱 × 30 ms 滚动窗口），在首页与语音输入页呈现丝滑的 60fps 滚动波形与时间刻度。
 - **Swift CoreBluetooth ATVV 16 kHz 语音桥接** — 原生直连 **小米蓝牙遥控器 2（`RC001`）**、**小米蓝牙遥控器 2 Pro（`RC003`）** 及 **`ARN9`**（低半字节优先 ADPCM 变体），基于 Android TV Voice（`AB5E0001-…`）GATT 服务实时解码 16 kHz IMA-ADPCM 语音流并应用 `[1, 2, 1] >> 2` 平滑滤波；内置严格 4 步设备准入、有界退避自动重连以及电量/供电状态遥测（`180F` / `2A19` / `2BED`）。
-- **CoreAudio 虚拟麦克风精准路由** — 将解码后的 PCM 音频直接定向写入 **`MiRemoteV 2ch`** 或 **`BlackHole 2ch`** 等虚拟音频设备，支持 `0%–1000%` 软件增益调节与虚拟麦克风静音自动修复，**全程不修改 macOS 系统默认输出/输入设备**；`AVAudioEngine` 按需懒启动并在静音 `2.5s` 后自动停机释放 HAL 通道。
+- **CoreAudio 虚拟麦克风精准路由** — 在 **语音输入** 页面直接配置目标虚拟音频设备（**`MiRemoteV 2ch`** 或 **`BlackHole 2ch`**），支持 `0%–1000%` 软件增益调节与虚拟麦克风静音自动修复，**全程不修改 macOS 系统默认输出/输入设备**；`AVAudioEngine` 按需懒启动并在静音 `2.5s` 后自动停机释放 HAL 通道。
 - **内核级 `UserKeyMapping` 与 12 键自定义映射** — 通过 `IOHIDEventSystemClient` 写入内核级 `UserKeyMapping`（`F5 → Fn/Globe` 或中和为 `0`、`Power → F20` 防止误触休眠，应用退出时自动恢复），配合原生级联菜单为 12 个普通按键自由配置 **单击 / 双击 / 长按 / 按住模式（Single / Double / Long / Hold）**，并联动像素级还原的 Blender 3D **RC003** 遥控器实时预览。
 - **两种清晰的听写触发模式**：
   - **按住说话（Hold to Dictate）** — 内核级 `Fn/Globe` 直通（或修饰键按住），无缝适配 macOS 系统听写、Vokie、豆包等按住即说的语音工具。
   - **单击切换（Tap to Toggle）** — 内置 **`150 ms` 预录缓冲**（等待听写工具激活期间缓存开头语音，绝不丢首字）与停止前最长 **`750 ms` 尾部音频排空（Tail Drain）**，完美适配 Typeless 等开关式听写工具。
-- **原生菜单栏常驻与极致轻量空闲占用** — 关闭主窗口后自动收起至 macOS 菜单栏（同时隐藏 Dock 图标），后台持续保持蓝牙语音、音频路由与按键映射运行；优化后的空闲内存占用约 **56 MB**，空闲态 **0 定时器/HAL 唤醒**。
+- **无缝 macOS 隐藏标题栏窗口与纯图标菜单栏常驻** — 采用 `TitleBarHiddenInset` 通高侧边栏窗口与可拖拽顶部区域，点击侧边栏连接状态卡片即可进入独立遥控器连接页；关闭主窗口后自动收起为纯图标 macOS 菜单栏常驻（同时隐藏 Dock 图标），空闲内存占用约 **56 MB**，空闲态 **0 定时器/HAL 唤醒**。
 - **本地可选 16 kHz WAV 录音、使用统计与双语热切换** — 按需开启本地 16 kHz 单声道 WAV 录音（含 SHA-256 清单与应用内回放）、使用统计与 **12 周活跃热力图**、Sparkle 风格 MyGo 自动更新，以及 **English / 简体中文** 实时无缝切换。
 
 ---
@@ -76,12 +78,13 @@ curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/lates
 ├── mygo.json                        # MyGo 1.0 打包配置、macOS Info.plist 与更新公钥配置
 ├── modules/
 │   ├── ble/                         # Swift CoreBluetooth 原生模块（//mygo:native + purego）
-│   └── macos/                       # Swift macOS 宿主模块（CoreAudio、IOKit HID、VoiceKeyMapper、CGEvent）
+│   ├── macos/                       # Swift macOS 宿主模块（CoreAudio、IOKit HID、VoiceKeyMapper、CGEvent）
+│   └── stage3d/                     # Swift SceneKit/Metal 4×MSAA 3D RC003 零拷贝 IOSurface 舞台模块
 ├── internal/
-│   ├── atvv/                        # ATVV GATT 协议编解码、IMA-ADPCM 解码、4 步准入与 HID 手势状态机
-│   ├── bridge/                      # Controller、不可变 Snapshot、RecoveryBudget 与 Fn-tap 预录/排空
+│   ├── atvv/                        # ATVV GATT 协议编解码、IMA-ADPCM 解码、dBFS 计量、4 步准入与 HID 手势
+│   ├── bridge/                      # Controller、不可变 Snapshot 与 WaveformTelemetry、RecoveryBudget 与预录/排空
 │   ├── store/                       # 原子写入 JSON 配置/统计、动作预设、16 kHz WAV 录音存储
-│   └── uiapp/                       # MyGo 1.0 响应式原生 UI（6 大页面）、Kubai Icons、内嵌 3D RC003 资产
+│   └── uiapp/                       # MyGo 1.0 响应式原生 UI（3D 首页、60fps 波形、通高侧边栏）、Kubai Icons
 ├── assets/
 │   └── blender/                     # Blender RC003 参数化模型、像素测量、Cycles Metal 渲染与 UI 锚点
 ├── Docs/
@@ -104,7 +107,7 @@ curl -fsSL https://github.com/AFutureD/xiaomi-remote-control-vide/releases/lates
 
 - **macOS 13.0+**（推荐 Apple Silicon `arm64`）
 - **Go 1.27+**（`go tool mygo` 已通过 [`go.mod`](go.mod) 锁定版本）
-- **Xcode Command Line Tools / Swift 6 工具链**（用于编译 `modules/ble` 与 `modules/macos`）
+- **Xcode Command Line Tools / Swift 6 工具链**（用于编译 `modules/ble`、`modules/macos` 与 `modules/stage3d`）
 
 ### 常用命令
 
@@ -115,6 +118,7 @@ go tool mygo dev
 # 校验 Swift 原生模块契约、编译与 Go 绑定
 go tool mygo native check ./modules/ble
 go tool mygo native check ./modules/macos
+go tool mygo native check ./modules/stage3d
 
 # MyGo 静态检查
 go tool mygo vet .

@@ -10,7 +10,6 @@ import (
 )
 
 func (a *App) pageVoice(c *ui.Context) {
-	_ = c
 	ui.Column().Style(stPageContainer).Children(func() {
 		a.pageHeader(
 			"Voice Input",
@@ -84,34 +83,13 @@ func (a *App) pageVoice(c *ui.Context) {
 			})
 		})
 
-		// Section 3: Canvas header (+ status pill + volume + clear icon) -> thin level bar + TextArea directly on canvas
+		// Section 3: Virtual Microphone Route & Output Gain (1-layer Apple Settings depth!)
+		a.audioOutputCard(c)
+
+		// Section 4: Voice Test — Apple Voice Memos live waveform monitor + TextArea directly on canvas
 		ui.Column().Style(stSection).Children(func() {
 			ui.Row().Style(stSectionHeaderRow, s.Wrap(true)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(a.t("Voice Test", "语音测试")).Style(stCanvasSectionTitle)
-					ui.Text(func() string {
-						snap := a.snap.Get()
-						lang := a.lang()
-						if snap.VoiceStreaming {
-							return fmt.Sprintf(tr(lang, "Streaming %.1fs", "语音传输中 %.1fs"), snap.VoiceDurationSec)
-						}
-						return tr(lang, "Idle", "空闲")
-					}).Style(
-						stPillBase,
-						s.Background(func() s.Color {
-							if a.snap.Get().VoiceStreaming {
-								return colorMiOrangeSoft
-							}
-							return colorMutedBg
-						}),
-						s.TextColor(func() s.Color {
-							if a.snap.Get().VoiceStreaming {
-								return colorMiOrange
-							}
-							return s.Palette.TextMuted
-						}),
-					)
-				})
+				ui.Text(a.t("Voice Test", "语音测试")).Style(stCanvasSectionTitle)
 
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
@@ -126,11 +104,8 @@ func (a *App) pageVoice(c *ui.Context) {
 				})
 			})
 
-			ui.Meter(func() float64 {
-				return float64(a.snap.Get().VoiceRMS)
-			}, 0, 1, &ui.MeterLevels{Warning: 0.7, Critical: 0.9}).
-				Label(a.t("Voice RMS Level", "语音输入电平")).
-				Style(s.Width(s.Fill), s.Height(6))
+			// Apple Voice Memos studio waveform (92 DIP scrolling ruler + mirrored 2px pill bars + red playhead).
+			a.voiceWaveformMonitor(false)
 
 			ui.TextArea(a.voiceScratchpad).
 				Lines(5, 8).

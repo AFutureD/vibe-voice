@@ -7,30 +7,30 @@
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
 │ Layer 3 · MyGo 1.0 原生 UI 与菜单栏 (internal/uiapp, main.go, tray.go)     │
-│   ui.Signal 保留树 · 6 页面 · Kubai Icons · 原生级联菜单 · plugins/updater  │
+│   TitleBarHiddenInset · 3D Home 舞台 · 60fps 波形 · Kubai Icons · Updater  │
 └───────────────────────────────────▲───────────────────────────────────────┘
-                                    │ 不可变 Snapshot (20 Hz 波形节流 / 状态广播)
+                                    │ 不可变 Snapshot + 零分配 WaveformTelemetry (60 fps)
 ┌───────────────────────────────────┴───────────────────────────────────────┐
 │ Layer 2 · Go 协议与桥接核心 (internal/atvv, internal/store, internal/bridge)│
-│   ATVV 状态机 · IMA-ADPCM + [1,2,1]>>2 · 4 步准入 · Fn-tap 预录/排空 · 原子存储 │
-└───────────────────▲───────────────────────────────────▲───────────────────┘
-                    │ //mygo:native (purego, 无 cgo)     │ //mygo:native (purego, 无 cgo)
-┌───────────────────┴──────────────┐   ┌────────────────┴───────────────────┐
-│ Layer 1a · modules/ble (Swift)   │   │ Layer 1b · modules/macos (Swift)   │
-│   CoreBluetooth · ATVV GATT 流    │   │ CoreAudio · IOKit HID · KeyMapper  │
-└──────────────────────────────────┘   └────────────────────────────────────┘
+│   ATVV 状态机 · IMA-ADPCM + dBFS · 4 步准入 · Fn-tap 预录/排空 · 原子存储  │
+└──────────────▲────────────────────▲────────────────────▲──────────────────┘
+               │ purego             │ purego             │ purego + IOSurface
+┌──────────────┴─────────┐ ┌────────┴───────────────┐ ┌──┴──────────────────┐
+│ Layer 1a · modules/ble │ │ Layer 1b · modules/macos│ │ Layer 1c · stage3d │
+│  CoreBluetooth ATVV 流 │ │ CoreAudio/HID/KeyMapper│ │ Metal 4×MSAA 3D 舞台│
+└────────────────────────┘ └────────────────────────┘ └─────────────────────┘
                                     ▲
 ┌───────────────────────────────────┴───────────────────────────────────────┐
-│ Layer 4 · Blender 3D RC003 资产管线 (assets/blender → internal/uiapp)     │
-│   像素测量 (<0.8 px) · 参数化建模 · Cycles Metal 渲染 · 2× Retina 缩放解码   │
+│ Layer 4 · Blender 3D RC003 资产管线 (assets/blender → stage3d & uiapp)    │
+│   像素测量 (<0.8 px) · 参数化建模 · Studio USDZ 导出 · Cycles Metal 渲染   │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 1. Swift 原生模块层（`modules/ble`、`modules/macos`）
+## 1. Swift 原生模块层（`modules/ble`、`modules/macos`、`modules/stage3d`）
 
-原生能力遵循 [MyGo Native Modules](https://mygo.run/docs/native-modules) 规范：在 Go 接口上标注 `//mygo:native`（[`modules/ble/ble.go`](../modules/ble/ble.go)、[`modules/macos/macos.go`](../modules/macos/macos.go)），由 `mygo generate` 生成 Go/Swift 双向桥接代码（`ble_native.go` / `Ble.mygo.swift`、`macos_native.go` / `Macos.mygo.swift`）。
+原生能力遵循 [MyGo Native Modules](https://mygo.run/docs/native-modules) 规范：在 Go 接口上标注 `//mygo:native`（[`modules/ble/ble.go`](../modules/ble/ble.go)、[`modules/macos/macos.go`](../modules/macos/macos.go)、[`modules/stage3d/stage3d.go`](../modules/stage3d/stage3d.go)），由 `mygo generate` 生成 Go/Swift 双向桥接代码（`*_native.go` / `*.mygo.swift`）。
 
 ### 1.1 `purego` 零 cgo 与跨边界内存语义
 
@@ -71,6 +71,12 @@
   - `InputInjector` 基于 `CGEvent`（`.cghidEventTap`）与 `NSEvent.otherEvent(with: .systemDefined, subtype: 8)` 合成组合键、修饰键（`Fn`/`Cmd`/`Option`）、NX 媒体键、鼠标移动/点击及滚轮；
   - `PermissionsManager` 检查 `CBManager.authorization`、`IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)` 与 `AXIsProcessTrusted()`，并提供系统设置深链跳转。
 
+### 1.4 3D 产品舞台模块（`modules/stage3d`）
+
+- 核心实现位于 [`modules/stage3d/swift/Sources/Stage3d/Stage3d.swift`](../modules/stage3d/swift/Sources/Stage3d/Stage3d.swift)，内嵌由 [`assets/blender/export_studio_usdz.py`](../assets/blender/export_studio_usdz.py) 导出的 PBR `rc003.usdz` 资产。
+- 基于 `SCNRenderer` + **Metal 4×MSAA** 离屏渲染管线，编码单帧后在 `MTLCommandBuffer.addCompletedHandler` 中通过零拷贝 **`IOSurface` → `native.Texture`** 异步呈递至 MyGo 视图（非阻塞、约 `0.04 ms` CPU 编码）。
+- 支持 360° 喷砂阳极氧化铝材质与工作室 IBL 光照、±45° 俯仰角限位、双击平滑回正、13 颗实体按键实时物理按压与发光（含未配对 Home + Menu 呼吸引导），且由 `stage3d_controller.go` 按需脏标记驱动，静止态实现 **0.0% CPU** 占用。
+
 ---
 
 ## 2. Go 协议与桥接核心层（`internal/atvv`、`internal/store`、`internal/bridge`）
@@ -84,7 +90,7 @@
 - **ADPCM 解码与后处理（[`audio.go`](../internal/atvv/audio.go)）**：
   - `FrameAccumulator` 将 MTU 切片重组为定长帧（默认 `DefaultFrameSize = 120` 字节）；
   - `IMAADPCMDecoder` 使用标准 89 阶 `stepTable` 与 `indexTable` 解码 4-bit IMA-ADPCM（支持 `AUDIO_SYNC` 同步重置 `predictor`/`stepIndex` 与 `ARN9` 的 `LowNibbleFirst` 模式）；
-  - `PostprocessPCM` 应用 3 点平滑低通滤波器 `(x[i-1] + 2*x[i] + x[i+1]) >> 2` 与限幅增益（`[-24, +24] dB`），再由 `ComputeRMS` 输出归一化能量用于实时波形。
+  - `PostprocessPCM` 应用 3 点平滑低通滤波器 `(x[i-1] + 2*x[i] + x[i+1]) >> 2` 与限幅增益（`[-24, +24] dB`），并结合感知 dBFS 电平计量输出实时波形能量。
 - **严格 4 步设备准入策略（[`admission.go`](../internal/atvv/admission.go)）**：
   1. `IsForeignATVVProduct` 优先拦截非小米 ATVV 设备（如 Chromecast / Remote G10），**优先级高于已保存 UUID**；
   2. 匹配用户锁定的 `TargetID` 或历史 `KnownIDs`；
@@ -113,8 +119,8 @@
 - **Fn-tap 预录与尾部排空（`controller.go`）**：
   - 处于 **Tap to Toggle**（`SimulateFnTap = true`）模式时，收到语音流后先在 `fnTap.preRoll`（上限 `maxFnTapPreRollSamples = 80,000`，即 5 秒）缓存音频，延迟 `FnTapStartDelay = 150 ms` 合成一次 `FnTapDuration = 120 ms` 的点按以唤醒听写工具，随后回放预录音频并切入实时直写；
   - 语音结束时调用 `host.DrainAudio(ctx, 750)` 等待尾部缓冲播放完成（最长 `FnTapDrainMaxWaitMs = 750 ms`）后再合成结束点按，避免句尾被截断。
-- **20 Hz UI 节流与零唤醒空闲设计**：
-  - 语音流期间 PCM 音频写入 CoreAudio 零节流，而向 UI 广播 RMS/64 柱波形按 `audioBroadcastInterval = 50 ms`（`~20 Hz`）节流，同时保证每段语音首帧立即推送；
+- **零分配 60 fps 波形遥测与零唤醒空闲设计**：
+  - 语音流期间 PCM 音频写入 CoreAudio 零节流，同时按 `WaveformBinSamples = 480`（`30 ms/柱`）无锁更新固定大小的 `WaveformTelemetry`（`160` 柱滚动历史，零堆分配），驱动 UI 以 `60 fps` 渲染 Apple 语音备忘录风格滚动波形；`Snapshot` 常规状态广播则按节流频率同步；
   - 权限巡检协程 `runPermissionWatcher` 在输入监控与辅助功能均已就绪（或关闭自定义映射）时，直接阻塞挂起在 `<-c.permWatchWake`，**不创建任何周期性 `time.Timer`**；配合 `AudioOutputManager` 2.5s 自动停机与 `HIDMonitorSession` 无限期休眠，达成空闲态 0 周期唤醒。
 
 ---
@@ -123,14 +129,15 @@
 
 - **保留树（Retained-Tree）与 `ui.Signal` 响应式架构（[`internal/uiapp/app.go`](../internal/uiapp/app.go)）**：
   - `uiapp.App` 持有强类型 `ui.Signal[bridge.Snapshot]`、`ui.Signal[Page]`、`ui.Signal[atvv.RemoteButton]` 等信号，仅在 UI 主线程通过 `c.Post` 派发更新，避免整树重建；
-  - 6 个核心页面：`page_connection.go`（连接与音频路由）、`page_voice.go`（触发模式与实时测音）、`page_mapping.go`（3D 遥控器 + 12 键映射）、`page_recordings.go`（本地 WAV 录音管理与试听）、`page_stats.go`（4 项指标卡、高频排行与 12 周×7 天热力图）、`page_settings.go`（权限检测、语言切换、JSON 导入导出与软件更新）。
-- **视觉体系与原生交互（[`styles.go`](../internal/uiapp/styles.go)、[`kubai_icons.go`](../internal/uiapp/kubai_icons.go)、[`page_mapping.go`](../internal/uiapp/page_mapping.go)）**：
-  - 遵循 Apple macOS Settings **单层视觉深度（1-layer elevation）**：微冷灰画布（`colorCanvasBg`）上直接承载单层卡片与细分隔线，全局声明包级 `s.LightDark` 语义色与复用样式包实现零分配挂载；
+  - 7 个核心视图：`page_home.go`（交互式 3D RC003 首页舞台与实时波形）、`page_connection.go`（点击侧边栏连接状态卡片进入的独立遥控器连接页）、`page_voice.go`（触发模式、虚拟麦克风路由与 60fps 实时测音波形）、`page_mapping.go`（3D 遥控器 + 12 键映射）、`page_recordings.go`（本地 WAV 录音管理与试听）、`page_stats.go`（4 项指标卡、高频排行与 12 周×7 天热力图）、`page_settings.go`（权限检测、语言切换、JSON 导入导出与软件更新）。
+- **无缝 macOS 窗口与原生交互（[`main.go`](../main.go)、[`styles.go`](../internal/uiapp/styles.go)、[`voice_waveform.go`](../internal/uiapp/voice_waveform.go)、[`page_mapping.go`](../internal/uiapp/page_mapping.go)）**：
+  - 窗口采用 macOS `TitleBarHiddenInset` 通高侧边栏布局与顶部可拖拽区域，遵循 Apple macOS Settings **单层视觉深度（1-layer elevation）** 与包级 `s.LightDark` 语义色零分配样式；
+  - `voice_waveform.go` 渲染 Apple 语音备忘录风格 60fps 滚动 dBFS 波形（含动态时间刻度与左缘淡出）；
   - 内置 **Kubai Icons**（[icons.kubai.design](https://icons.kubai.design)）矢量线框与多层彩色 SVG 图标；
   - `page_mapping.go` 采用原生级联菜单（`Menu` / `m.Submenu`）选择动作分类与 5 种按住模式，左侧 3D 遥控器热区与右侧按键列表双向高亮联动。
-- **菜单栏常驻、内存优化与自动更新（[`main.go`](../main.go)、[`tray.go`](../tray.go)）**：
+- **纯图标菜单栏常驻、内存优化与自动更新（[`main.go`](../main.go)、[`tray.go`](../tray.go)）**：
   - 启动时设置 `debug.SetGCPercent(50)` 压缩 Go 堆体积；用户关闭主窗口时拦截 `OnClose` 执行 `mainWin.Hide()` + `mygo.App.Dock.Hide()` 并触发 `runtime.GC()` + `debug.FreeOSMemory()`，将常驻空闲内存控制在 **~56 MB**；
-  - `tray.go` 通过 `traySignature` 提取低频状态指纹（显式排除高频 RMS/波形字段），避免 `NSMenu` 以高帧率重建；语音传输时标题栏仅以整数秒（`≤ 1 Hz`）更新时长；
+  - `tray.go` 采用纯图标 macOS 菜单栏状态项并通过 `traySignature` 提取低频状态指纹（显式排除高频 RMS/波形字段），避免 `NSMenu` 以高帧率重建；
   - 集成 `github.com/egoist/mygo/plugins/updater`（`OfferRelaunch: true`），应用就绪后执行 `mygo.Updater.ConfirmStart()` 并通过 `RolledBack()` 记录回滚状态；通过 `mygo.App.SetLanguages("en", "zh-Hans")` 与 `OnLocaleChanged` 实现中英文实时切换。
 
 ---
