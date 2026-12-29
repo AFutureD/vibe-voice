@@ -1,0 +1,21 @@
+{
+  "name": "Xiaomi Remote",
+  "slug": "xiaomi-remote",
+  "identifier": "com.xiaomiremote.mygo",
+  "version": "0.1.0",
+  "out": "build",
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "infoPlist": {
+      "NSBluetoothAlwaysUsageDescription": "Xiaomi Remote uses Bluetooth Low Energy to discover, connect to, and receive audio and button events from Xiaomi Bluetooth remote controls.",
+      "NSMicrophoneUsageDescription": "Xiaomi Remote optionally accesses microphone devices for voice routing and fallback audio input."
+    }
+  },
+  "ios": {
+    "minimumSystemVersion": "17.0",
+    "infoPlist": {
+      "NSBluetoothAlwaysUsageDescription": "Xiaomi Remote uses Bluetooth Low Energy to discover, connect to, and receive audio and button events from Xiaomi Bluetooth remote controls.",
+      "NSMicrophoneUsageDescription": "Xiaomi Remote optionally accesses microphone devices for voice routing and fallback audio input."
+    }
+  }
+}
