@@ -4,8 +4,10 @@ package uiapp
 import (
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -34,14 +36,68 @@ const (
 	slotLong   triggerSlot = "long"
 )
 
+// UpdateHooks bridges MyGo's updater plugin and runtime version APIs into uiapp.
+// All fields are optional and nil-safe so headless tests run cleanly without updater.Plugin.
+type UpdateHooks struct {
+	Version            func() string
+	Enabled            func() bool
+	AvailableVersion   func() string
+	LastCheck          func() time.Time
+	AutomaticChecks    func() bool
+	SetAutomaticChecks func(bool)
+	CheckForUpdates    func()
+	OnChange           func(func()) func()
+}
+
+type updateState struct {
+	Version          string
+	Enabled          bool
+	AvailableVersion string
+	LastCheck        time.Time
+	AutomaticChecks  bool
+}
+
+func updateStateEqual(a, b updateState) bool {
+	return a.Version == b.Version &&
+		a.Enabled == b.Enabled &&
+		a.AvailableVersion == b.AvailableVersion &&
+		a.LastCheck.Equal(b.LastCheck) &&
+		a.AutomaticChecks == b.AutomaticChecks
+}
+
+func (h *UpdateHooks) snapshot() updateState {
+	if h == nil {
+		return updateState{}
+	}
+	var st updateState
+	if h.Version != nil {
+		st.Version = strings.TrimSpace(h.Version())
+	}
+	if h.Enabled != nil {
+		st.Enabled = h.Enabled()
+	}
+	if h.AvailableVersion != nil {
+		st.AvailableVersion = strings.TrimSpace(h.AvailableVersion())
+	}
+	if h.LastCheck != nil {
+		st.LastCheck = h.LastCheck()
+	}
+	if h.AutomaticChecks != nil {
+		st.AutomaticChecks = h.AutomaticChecks()
+	}
+	return st
+}
+
 // App holds the reactive UI state and delegates all actions to bridge.Controller.
 type App struct {
 	ctrl    *bridge.Controller
 	initErr string
+	updates *UpdateHooks
 
 	// Reactive signals (mutated only on UI thread via handlers or c.Post).
-	snap             *ui.Signal[bridge.Snapshot]
-	page             *ui.Signal[Page]
+	snap                 *ui.Signal[bridge.Snapshot]
+	updateState          *ui.Signal[updateState]
+	page                 *ui.Signal[Page]
 	selectedButton       *ui.Signal[atvv.RemoteButton]
 	speedExpanded        *ui.Signal[bool]
 	connAdvancedExpanded *ui.Signal[bool]
@@ -50,8 +106,8 @@ type App struct {
 	importExpanded       *ui.Signal[bool]
 	importFeedbackEN     *ui.Signal[string]
 	importFeedbackZH     *ui.Signal[string]
-	importIsError    *ui.Signal[bool]
-	holdTalkActive   *ui.Signal[bool]
+	importIsError        *ui.Signal[bool]
+	holdTalkActive       *ui.Signal[bool]
 
 	sysLocale string
 }
@@ -70,10 +126,11 @@ func New(ctrl *bridge.Controller, initErr string) *App {
 	}
 
 	return &App{
-		ctrl:            ctrl,
-		initErr:         initErr,
-		snap:             ui.NewSignalFunc(initial, nil),
-		page:             ui.NewSignal(PageConnection),
+		ctrl:                 ctrl,
+		initErr:              initErr,
+		snap:                 ui.NewSignalFunc(initial, nil),
+		updateState:          ui.NewSignalFunc(updateState{}, updateStateEqual),
+		page:                 ui.NewSignal(PageConnection),
 		selectedButton:       ui.NewSignal(atvv.ButtonPower),
 		speedExpanded:        ui.NewSignal(false),
 		connAdvancedExpanded: ui.NewSignal(false),
@@ -82,9 +139,17 @@ func New(ctrl *bridge.Controller, initErr string) *App {
 		importExpanded:       ui.NewSignal(false),
 		importFeedbackEN:     ui.NewSignal(""),
 		importFeedbackZH:     ui.NewSignal(""),
-		importIsError:    ui.NewSignal(false),
-		holdTalkActive:   ui.NewSignal(false),
+		importIsError:        ui.NewSignal(false),
+		holdTalkActive:       ui.NewSignal(false),
 	}
+}
+
+// SetUpdateHooks configures optional software-update hooks for the Settings view.
+// Safe to leave unset (nil) when updater.Plugin is not registered.
+func (a *App) SetUpdateHooks(hooks *UpdateHooks) *App {
+	a.updates = hooks
+	a.updateState.Set(hooks.snapshot())
+	return a
 }
 
 // lang reads the current effective UI language reactively from snap.Settings.Language.
@@ -137,6 +202,9 @@ func (a *App) View() {
 		hasPending       bool
 		postQueued       bool
 	)
+	ui.OnCleanup(func() {
+		disposed.Store(true)
+	})
 	if a.ctrl != nil {
 		hiddenReader := c.WindowHidden()
 		winHidden.Store(hiddenReader.Peek())
@@ -182,14 +250,36 @@ func (a *App) View() {
 				}
 			})
 		})
-		ui.OnCleanup(func() {
-			disposed.Store(true)
-			unsub()
-		})
+		ui.OnCleanup(unsub)
 		// Sync any snapshot produced between New() and View() mount.
 		c.Post(func() {
 			if !disposed.Load() {
 				a.snap.Set(a.ctrl.Snapshot())
+			}
+		})
+	}
+	if a.updates != nil {
+		hooks := a.updates
+		if hooks.OnChange != nil {
+			unsubUpdates := hooks.OnChange(func() {
+				if disposed.Load() {
+					return
+				}
+				next := hooks.snapshot()
+				c.Post(func() {
+					if !disposed.Load() {
+						a.updateState.Set(next)
+					}
+				})
+			})
+			if unsubUpdates != nil {
+				ui.OnCleanup(unsubUpdates)
+			}
+		}
+		// Sync any updater state produced between SetUpdateHooks() and View() mount.
+		c.Post(func() {
+			if !disposed.Load() {
+				a.updateState.Set(hooks.snapshot())
 			}
 		})
 	}
@@ -474,6 +564,36 @@ func (a *App) syncedSwitch(
 			return
 		}
 		if getter(a.snap.Peek()) != v {
+			onChange(v)
+		}
+	})
+
+	return ui.Switch(local, "").Label(labelFn)
+}
+
+// syncedUpdateSwitch binds a native ui.Switch to a boolean derived from a.updateState without feedback loops.
+func (a *App) syncedUpdateSwitch(
+	labelFn func() string,
+	getter func(updateState) bool,
+	onChange func(bool),
+) ui.Element {
+	local := ui.NewSignal(getter(a.updateState.Peek()))
+
+	ui.Watch(func() bool {
+		return getter(a.updateState.Get())
+	}, func(v, _ bool) {
+		if local.Peek() != v {
+			local.Set(v)
+		}
+	})
+
+	initialized := false
+	ui.Watch(local.Get, func(v, _ bool) {
+		if !initialized {
+			initialized = true
+			return
+		}
+		if getter(a.updateState.Peek()) != v {
 			onChange(v)
 		}
 	})

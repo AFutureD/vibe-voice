@@ -127,6 +127,7 @@ type traySignature struct {
 	HIDActive            bool
 	Permissions          macos.PermissionStatus
 	Language             string
+	AvailableVersion     string
 }
 
 // trayMenuLabels holds the formatted bilingual strings rendered into the tray dropdown menu.
@@ -138,6 +139,7 @@ type trayMenuLabels struct {
 	ButtonMapping string
 	Reconnect     string
 	Scan          string
+	CheckUpdates  string
 	Quit          string
 	ToolTip       string
 }
@@ -398,6 +400,17 @@ func formatTrayMenuLabels(sig traySignature) trayMenuLabels {
 		}
 	}
 
+	var checkUpdates string
+	if ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(sig.AvailableVersion), "v"), "V"); ver != "" {
+		checkUpdates = trayTR(
+			lang,
+			fmt.Sprintf("Update Available: v%s…", ver),
+			fmt.Sprintf("有新版本 v%s…", ver),
+		)
+	} else {
+		checkUpdates = trayTR(lang, "Check for Updates…", "检查更新…")
+	}
+
 	return trayMenuLabels{
 		OpenWindow:    trayTR(lang, "Open Main Window…", "打开主窗口…"),
 		Status:        status,
@@ -406,60 +419,89 @@ func formatTrayMenuLabels(sig traySignature) trayMenuLabels {
 		ButtonMapping: buttonMapping,
 		Reconnect:     trayTR(lang, "Reconnect Now", "立即重连"),
 		Scan:          trayTR(lang, "Scan for Remotes", "扫描设备"),
+		CheckUpdates:  checkUpdates,
 		Quit:          trayTR(lang, "Quit Xiaomi Remote", "退出 Xiaomi Remote"),
 		ToolTip:       tooltip,
 	}
 }
 
-// trayManager owns the native macOS menu bar item and throttles UI/NSMenu updates.
-type trayManager struct {
-	ctrl         *bridge.Controller
-	tray         *mygo.Tray
-	assets       trayIconAssets
-	onOpenWindow func()
-	onQuit       func()
-
-	unsubCtrl   func()
-	unsubLocale func()
-
-	mu          sync.Mutex
-	sysLocale   string
-	appliedSig  traySignature
-	appliedIcon trayIconState
-	appliedText string
-	pendingSig  traySignature
-	pendingText string
-	dirtySig    bool
-	dirtyText   bool
-	scheduled   bool
-	stopped     bool
-	destroyed   bool
+// trayUpdateHooks wires optional updater actions and change notifications into trayManager.
+type trayUpdateHooks struct {
+	availableVersion func() string
+	checkForUpdates  func()
+	onChange         func(func()) func()
 }
 
-func newTrayManager(ctrl *bridge.Controller, onOpenWindow, onQuit func()) (*trayManager, error) {
+// trayManager owns the native macOS menu bar item and throttles UI/NSMenu updates.
+type trayManager struct {
+	ctrl            *bridge.Controller
+	tray            *mygo.Tray
+	assets          trayIconAssets
+	onOpenWindow    func()
+	onQuit          func()
+	onCheckUpdates  func()
+	getAvailableVer func() string
+
+	unsubCtrl    func()
+	unsubLocale  func()
+	unsubUpdates func()
+
+	mu           sync.Mutex
+	sysLocale    string
+	availableVer string
+	appliedSig   traySignature
+	appliedIcon  trayIconState
+	appliedText  string
+	pendingSig   traySignature
+	pendingText  string
+	dirtySig     bool
+	dirtyText    bool
+	scheduled    bool
+	stopped      bool
+	destroyed    bool
+}
+
+func newTrayManager(ctrl *bridge.Controller, onOpenWindow, onQuit func(), updates *trayUpdateHooks) (*trayManager, error) {
 	assets, err := buildTrayIconAssets()
 	if err != nil {
 		return nil, err
 	}
 
 	sysLocale := mygo.App.Locale()
+	var (
+		onCheckUpdates  func()
+		getAvailableVer func() string
+		availableVer    string
+	)
+	if updates != nil {
+		onCheckUpdates = updates.checkForUpdates
+		getAvailableVer = updates.availableVersion
+		if getAvailableVer != nil {
+			availableVer = strings.TrimSpace(getAvailableVer())
+		}
+	}
+
 	initialSnap := ctrl.Snapshot()
 	initialSig := traySignatureFromSnapshot(initialSnap, sysLocale)
+	initialSig.AvailableVersion = availableVer
 	initialIcon := trayIconStateFromSignature(initialSig)
 	initialTitle := formatTrayTitle(initialSnap)
 	initialLabels := formatTrayMenuLabels(initialSig)
 
 	m := &trayManager{
-		ctrl:         ctrl,
-		assets:       assets,
-		onOpenWindow: onOpenWindow,
-		onQuit:       onQuit,
-		sysLocale:    sysLocale,
-		appliedSig:   initialSig,
-		appliedIcon:  initialIcon,
-		appliedText:  initialTitle,
-		pendingSig:   initialSig,
-		pendingText:  initialTitle,
+		ctrl:            ctrl,
+		assets:          assets,
+		onOpenWindow:    onOpenWindow,
+		onQuit:          onQuit,
+		onCheckUpdates:  onCheckUpdates,
+		getAvailableVer: getAvailableVer,
+		sysLocale:       sysLocale,
+		availableVer:    availableVer,
+		appliedSig:      initialSig,
+		appliedIcon:     initialIcon,
+		appliedText:     initialTitle,
+		pendingSig:      initialSig,
+		pendingText:     initialTitle,
 	}
 
 	tray, err := mygo.NewTray(mygo.TrayOptions{
@@ -478,6 +520,9 @@ func newTrayManager(ctrl *bridge.Controller, onOpenWindow, onQuit func()) (*tray
 
 	m.unsubCtrl = ctrl.Subscribe(m.handleSnapshot)
 	m.unsubLocale = mygo.App.OnLocaleChanged(m.handleLocaleChange)
+	if updates != nil && updates.onChange != nil {
+		m.unsubUpdates = updates.onChange(m.handleUpdateChange)
+	}
 	return m, nil
 }
 
@@ -544,6 +589,15 @@ func (m *trayManager) buildMenu(sig traySignature) *mygo.Menu {
 		},
 		mygo.Separator(),
 		&mygo.MenuItem{
+			ID:    "check_updates",
+			Label: labels.CheckUpdates,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if m.onCheckUpdates != nil {
+					m.onCheckUpdates()
+				}
+			},
+		},
+		&mygo.MenuItem{
 			ID:    "quit",
 			Label: labels.Quit,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -567,6 +621,7 @@ func (m *trayManager) handleSnapshot(snap bridge.Snapshot) {
 	}
 
 	sig := traySignatureFromSnapshot(snap, m.sysLocale)
+	sig.AvailableVersion = m.availableVer
 	title := formatTrayTitle(snap)
 
 	sigChanged := sig != m.pendingSig
@@ -606,6 +661,26 @@ func (m *trayManager) handleLocaleChange(locale string) {
 
 	if m.ctrl != nil {
 		m.handleSnapshot(m.ctrl.Snapshot())
+	}
+}
+
+func (m *trayManager) handleUpdateChange() {
+	var avail string
+	if m.getAvailableVer != nil {
+		avail = strings.TrimSpace(m.getAvailableVer())
+	}
+
+	m.mu.Lock()
+	if m.stopped || m.destroyed || m.availableVer == avail {
+		m.mu.Unlock()
+		return
+	}
+	m.availableVer = avail
+	ctrl := m.ctrl
+	m.mu.Unlock()
+
+	if ctrl != nil {
+		m.handleSnapshot(ctrl.Snapshot())
 	}
 }
 
@@ -665,8 +740,10 @@ func (m *trayManager) Stop() {
 	m.stopped = true
 	unsubCtrl := m.unsubCtrl
 	unsubLocale := m.unsubLocale
+	unsubUpdates := m.unsubUpdates
 	m.unsubCtrl = nil
 	m.unsubLocale = nil
+	m.unsubUpdates = nil
 	m.mu.Unlock()
 
 	if unsubCtrl != nil {
@@ -674,6 +751,9 @@ func (m *trayManager) Stop() {
 	}
 	if unsubLocale != nil {
 		unsubLocale()
+	}
+	if unsubUpdates != nil {
+		unsubUpdates()
 	}
 }
 

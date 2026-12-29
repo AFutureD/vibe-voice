@@ -209,7 +209,7 @@ func TestTrayMenuLabelsBilingual(t *testing.T) {
 		if labels.ButtonMapping != "Button Mapping: Enabled" {
 			t.Errorf("ButtonMapping = %q", labels.ButtonMapping)
 		}
-		if labels.Reconnect != "Reconnect Now" || labels.Scan != "Scan for Remotes" || labels.Quit != "Quit Xiaomi Remote" {
+		if labels.Reconnect != "Reconnect Now" || labels.Scan != "Scan for Remotes" || labels.CheckUpdates != "Check for Updates…" || labels.Quit != "Quit Xiaomi Remote" {
 			t.Errorf("unexpected action labels: %+v", labels)
 		}
 	})
@@ -236,8 +236,25 @@ func TestTrayMenuLabelsBilingual(t *testing.T) {
 		if labels.ButtonMapping != "按键映射: 已启用" {
 			t.Errorf("ButtonMapping = %q", labels.ButtonMapping)
 		}
-		if labels.Reconnect != "立即重连" || labels.Scan != "扫描设备" || labels.Quit != "退出 Xiaomi Remote" {
+		if labels.Reconnect != "立即重连" || labels.Scan != "扫描设备" || labels.CheckUpdates != "检查更新…" || labels.Quit != "退出 Xiaomi Remote" {
 			t.Errorf("unexpected action labels: %+v", labels)
+		}
+	})
+
+	t.Run("Update available bilingual labels", func(t *testing.T) {
+		snap := sampleConnectedSnapshot()
+		snap.Settings.Language = "en"
+		sigEN := traySignatureFromSnapshot(snap, "en-US")
+		sigEN.AvailableVersion = "0.2.0"
+		if got := formatTrayMenuLabels(sigEN).CheckUpdates; got != "Update Available: v0.2.0…" {
+			t.Errorf("EN CheckUpdates = %q, want %q", got, "Update Available: v0.2.0…")
+		}
+
+		sigZH := sigEN
+		sigZH.Language = "zh-Hans"
+		sigZH.AvailableVersion = "v0.2.0"
+		if got := formatTrayMenuLabels(sigZH).CheckUpdates; got != "有新版本 v0.2.0…" {
+			t.Errorf("ZH CheckUpdates = %q, want %q", got, "有新版本 v0.2.0…")
 		}
 	})
 
@@ -347,18 +364,20 @@ func TestTrayBuildMenuStructureAndThrottling(t *testing.T) {
 		t.Fatalf("buildTrayIconAssets: %v", err)
 	}
 
+	checkClicks := 0
 	m := &trayManager{
-		assets:    assets,
-		sysLocale: "en-US",
+		assets:         assets,
+		sysLocale:      "en-US",
+		onCheckUpdates: func() { checkClicks++ },
 	}
 
-	// Connected snapshot should produce 11 menu items (including battery row and 3 separators).
+	// Connected snapshot should produce 12 menu items (including battery, check_updates, and 3 separators).
 	connSnap := sampleConnectedSnapshot()
 	connSig := traySignatureFromSnapshot(connSnap, "en-US")
 	connMenu := m.buildMenu(connSig)
 	connItems := connMenu.Items()
-	if len(connItems) != 11 {
-		t.Fatalf("connected menu item count = %d, want 11", len(connItems))
+	if len(connItems) != 12 {
+		t.Fatalf("connected menu item count = %d, want 12", len(connItems))
 	}
 	if connItems[0].ID != "open_window" || connItems[0].Disabled {
 		t.Errorf("item[0] = %+v, want enabled open_window", connItems[0])
@@ -375,20 +394,41 @@ func TestTrayBuildMenuStructureAndThrottling(t *testing.T) {
 	if connItems[5].ID != "button_mapping" || !connItems[5].Disabled {
 		t.Errorf("item[5] = %+v, want disabled button_mapping", connItems[5])
 	}
-	if connItems[7].ID != "reconnect" || connItems[8].ID != "scan" || connItems[10].ID != "quit" {
-		t.Errorf("unexpected action item IDs: %q, %q, %q", connItems[7].ID, connItems[8].ID, connItems[10].ID)
+	if connItems[7].ID != "reconnect" || connItems[8].ID != "scan" || connItems[10].ID != "check_updates" || connItems[11].ID != "quit" {
+		t.Errorf("unexpected action item IDs: %q, %q, %q, %q", connItems[7].ID, connItems[8].ID, connItems[10].ID, connItems[11].ID)
+	}
+	if connItems[10].Label != "Check for Updates…" {
+		t.Errorf("check_updates label = %q, want %q", connItems[10].Label, "Check for Updates…")
+	}
+	connItems[10].Click(connItems[10], nil)
+	if checkClicks != 1 {
+		t.Errorf("expected check_updates click to invoke callback once, got %d", checkClicks)
 	}
 
-	// Disconnected snapshot should omit the battery row (10 items total).
+	// Available version updates the check_updates label right above Quit.
+	availSig := connSig
+	availSig.AvailableVersion = "0.2.0"
+	availMenu := m.buildMenu(availSig)
+	if item := availMenu.ItemByID("check_updates"); item == nil || item.Label != "Update Available: v0.2.0…" {
+		t.Errorf("available check_updates item = %+v, want label %q", item, "Update Available: v0.2.0…")
+	}
+
+	// Disconnected snapshot should omit the battery row (11 items total).
 	discSnap := connSnap.Clone()
 	discSnap.Phase = bridge.PhaseStopped
 	discSnap.ConnectedDevice = nil
-	discMenu := m.buildMenu(traySignatureFromSnapshot(discSnap, "zh-Hans"))
-	if got := len(discMenu.Items()); got != 10 {
-		t.Fatalf("disconnected menu item count = %d, want 10", got)
+	discSnap.Settings.Language = "zh-Hans"
+	discSig := traySignatureFromSnapshot(discSnap, "en-US")
+	discSig.AvailableVersion = "0.3.1"
+	discMenu := m.buildMenu(discSig)
+	if got := len(discMenu.Items()); got != 11 {
+		t.Fatalf("disconnected menu item count = %d, want 11", got)
 	}
 	if discMenu.ItemByID("battery") != nil {
 		t.Errorf("expected battery item to be omitted when disconnected")
+	}
+	if item := discMenu.ItemByID("check_updates"); item == nil || item.Label != "有新版本 v0.3.1…" {
+		t.Errorf("ZH available check_updates item = %+v, want label %q", item, "有新版本 v0.3.1…")
 	}
 
 	// Verify handleSnapshot does not schedule updates on high-frequency RMS/waveform ticks.
@@ -409,5 +449,31 @@ func TestTrayBuildMenuStructureAndThrottling(t *testing.T) {
 	m.mu.Unlock()
 	if scheduled || dirtySig || dirtyText {
 		t.Fatalf("expected no tray update on RMS/waveform tick, got scheduled=%v dirtySig=%v dirtyText=%v", scheduled, dirtySig, dirtyText)
+	}
+
+	// Verify handleUpdateChange updates availableVer and detects changes cleanly.
+	availVer := "0.4.0"
+	m.getAvailableVer = func() string { return availVer }
+	m.handleUpdateChange()
+	m.mu.Lock()
+	gotAvail := m.availableVer
+	m.mu.Unlock()
+	if gotAvail != "0.4.0" {
+		t.Fatalf("expected m.availableVer = 0.4.0 after handleUpdateChange, got %q", gotAvail)
+	}
+}
+
+func TestLocaleForSetting(t *testing.T) {
+	cases := map[string]string{
+		"system":  "",
+		"":        "",
+		"zh-Hans": "zh-Hans",
+		"en":      "en",
+		"other":   "",
+	}
+	for in, want := range cases {
+		if got := localeForSetting(in); got != want {
+			t.Errorf("localeForSetting(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

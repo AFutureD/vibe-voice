@@ -79,6 +79,39 @@ CGO_ENABLED=0 go test -race ./...
 
 ---
 
+## Release & Auto-Updates
+
+Tagged releases (`v*`) are built, signed, notarized, and auto-published for **Apple Silicon macOS (`darwin/arm64`)** via [`.github/workflows/release.yml`](.github/workflows/release.yml). Each release uploads a notarized `.dmg`, an Ed25519-signed update archive (`.tar.gz`), delta patches (`.delta`), `SHA256SUMS`, and `update-darwin-arm64.json` so installed apps update automatically.
+
+### Required GitHub Secrets
+
+Configure the following secrets in **Settings → Secrets and variables → Actions** (or via `gh secret set`):
+
+| Secret | Description |
+| --- | --- |
+| `MYGO_UPDATER_PRIVATE_KEY` | Ed25519 private key (`mygo-update.key` from `go tool mygo keygen`) matching `updates.publicKey` in `mygo.json`. |
+| `MACOS_CERTIFICATE` | Base64-encoded `.p12` export of your `Developer ID Application` certificate and private key (`base64 -i certificate.p12 \| gh secret set MACOS_CERTIFICATE`). |
+| `MACOS_CERTIFICATE_PASSWORD` | Password used when exporting the `.p12` certificate. |
+| `APPLE_API_KEY_P8` | App Store Connect API private key (`.p8` PEM text or base64-encoded `.p8`) used by `xcrun notarytool`. |
+| `APPLE_API_KEY_ID` | App Store Connect API Key ID. |
+| `APPLE_API_ISSUER_ID` | App Store Connect API Issuer ID (UUID). |
+| `MACOS_SIGNING_IDENTITY` *(optional)* | Explicit `Developer ID Application: ...` identity name; auto-detected from the `.p12` if omitted. |
+
+### Tag Release Flow
+
+1. Bump `"version"` in `mygo.json` (for example, `"0.1.0"` → `"0.2.0"`).
+2. Add a matching `## 0.2.0` section to `CHANGELOG.md` (embedded into `update-darwin-arm64.json` for in-app release notes).
+3. Commit the changes, create the matching tag, and push:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The `Release` workflow validates the tag against `mygo.json` and `CHANGELOG.md`, runs native module checks, `mygo vet`, and `go test -race`, builds/signs/notarizes the `darwin/arm64` `.app` and `.dmg`, verifies `codesign`, `spctl`, and `stapler`, and publishes the GitHub Release automatically (tags containing `-`, such as `v0.2.0-beta.1`, are published as prereleases).
+
+---
+
 ## Credits
 
 - **[Kubai Icons](https://icons.kubai.design)** ([MIT License](https://github.com/kubai087/kubai-icons)) — Crisp vector line and layered color icons used throughout the UI.

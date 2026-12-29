@@ -1619,3 +1619,214 @@ func TestVoiceTriggerModeCardsBilingual(t *testing.T) {
 
 	assertReactiveClean(t, tt)
 }
+
+type fakeUpdater struct {
+	mu               sync.Mutex
+	version          string
+	enabled          bool
+	availableVersion string
+	lastCheck        time.Time
+	autoChecks       bool
+	checkCalls       int
+	nextListenerID   int
+	listeners        map[int]func()
+}
+
+func newFakeUpdater() *fakeUpdater {
+	return &fakeUpdater{
+		version:    "0.1.0",
+		enabled:    false,
+		autoChecks: true,
+		listeners:  make(map[int]func()),
+	}
+}
+
+func (f *fakeUpdater) hooks() *uiapp.UpdateHooks {
+	return &uiapp.UpdateHooks{
+		Version: func() string {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.version
+		},
+		Enabled: func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.enabled
+		},
+		AvailableVersion: func() string {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.availableVersion
+		},
+		LastCheck: func() time.Time {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.lastCheck
+		},
+		AutomaticChecks: func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.autoChecks
+		},
+		SetAutomaticChecks: func(on bool) {
+			f.mu.Lock()
+			f.autoChecks = on
+			f.mu.Unlock()
+			f.notify()
+		},
+		CheckForUpdates: func() {
+			f.mu.Lock()
+			f.checkCalls++
+			f.mu.Unlock()
+		},
+		OnChange: func(fn func()) func() {
+			f.mu.Lock()
+			f.nextListenerID++
+			id := f.nextListenerID
+			f.listeners[id] = fn
+			f.mu.Unlock()
+			return func() {
+				f.mu.Lock()
+				delete(f.listeners, id)
+				f.mu.Unlock()
+			}
+		},
+	}
+}
+
+func (f *fakeUpdater) notify() {
+	f.mu.Lock()
+	cbs := make([]func(), 0, len(f.listeners))
+	for _, cb := range f.listeners {
+		cbs = append(cbs, cb)
+	}
+	f.mu.Unlock()
+	for _, cb := range cbs {
+		cb()
+	}
+}
+
+func TestSoftwareUpdateSettingsRowBilingualAndReactive(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	bleMgr := newFakeBLEManager()
+	host := newFakeHost()
+	ctrl := bridge.NewController(bleMgr, host, st, bridge.Options{
+		PermissionPollInterval: -1,
+	})
+	ctrl.Start()
+	t.Cleanup(ctrl.Close)
+
+	upd := newFakeUpdater()
+	app := uiapp.New(ctrl, "").SetUpdateHooks(upd.hooks())
+	tt := ui.NewTester(app.View, 1060, 760)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en-US")
+	tt.Frame()
+
+	// Navigate to Settings & Logs in English.
+	if err := tt.Click("Settings & Logs"); err != nil {
+		t.Fatalf("click Settings & Logs: %v", err)
+	}
+	tt.Frame()
+
+	// Initial state: version pill v0.1.0 + Dev Build (!Enabled) + Auto switch + Check button.
+	if !tt.HasText("Software Update") || !tt.HasText("v0.1.0") || !tt.HasText("Dev Build") {
+		t.Fatalf("expected Software Update row with v0.1.0 and Dev Build, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Auto") || !tt.HasText("Check") {
+		t.Fatalf("expected Auto toggle and Check button, texts=%q", tt.Texts())
+	}
+
+	// Toggle Automatic Checks off.
+	if err := tt.Click("Automatic Update Checks"); err != nil {
+		t.Fatalf("click Automatic Update Checks switch: %v", err)
+	}
+	tt.Frame()
+	upd.mu.Lock()
+	autoAfterOff := upd.autoChecks
+	upd.mu.Unlock()
+	if autoAfterOff {
+		t.Fatalf("expected AutomaticChecks to toggle off")
+	}
+
+	// Click Check for Updates.
+	if err := tt.Click("Check for Updates"); err != nil {
+		t.Fatalf("click Check for Updates: %v", err)
+	}
+	tt.Frame()
+	upd.mu.Lock()
+	callsAfterEN := upd.checkCalls
+	upd.mu.Unlock()
+	if callsAfterEN != 1 {
+		t.Fatalf("expected CheckForUpdates count=1, got %d", callsAfterEN)
+	}
+	assertReactiveClean(t, tt)
+
+	// Simulate an available update arriving from a background goroutine.
+	go func() {
+		upd.mu.Lock()
+		upd.enabled = true
+		upd.availableVersion = "0.2.0"
+		upd.lastCheck = time.Date(2026, 12, 29, 14, 30, 0, 0, time.UTC)
+		upd.mu.Unlock()
+		upd.notify()
+	}()
+	waitForText(t, tt, "v0.2.0 available", 2*time.Second)
+	if tt.HasText("Dev Build") {
+		t.Fatalf("expected Dev Build hidden once update is enabled & available")
+	}
+	assertReactiveClean(t, tt)
+
+	// Switch UI language to Simplified Chinese and verify bilingual labels & layout.
+	ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.Language = "zh-Hans" })
+	waitForText(t, tt, "软件更新", 2*time.Second)
+	waitForText(t, tt, "有新版本 v0.2.0", 2*time.Second)
+
+	for _, sz := range [][2]float32{{900, 620}, {1060, 760}} {
+		tt.Resize(sz[0], sz[1])
+		tt.Frame()
+		checkBtn, ok := tt.Find("检查更新")
+		if !ok {
+			t.Fatalf("expected 检查更新 button at %.0fx%.0f, texts=%q", sz[0], sz[1], tt.Texts())
+		}
+		if checkBtn.X+checkBtn.W > sz[0]-24 {
+			t.Fatalf("检查更新 button overflows %.0fx%.0f viewport: rect=%+v", sz[0], sz[1], checkBtn)
+		}
+	}
+
+	// Toggle Automatic Checks back on in Chinese and click Check again.
+	if err := tt.Click("自动检查更新"); err != nil {
+		t.Fatalf("click 自动检查更新 switch: %v", err)
+	}
+	tt.Frame()
+	upd.mu.Lock()
+	autoAfterOn := upd.autoChecks
+	upd.mu.Unlock()
+	if !autoAfterOn {
+		t.Fatalf("expected AutomaticChecks to toggle back on in ZH")
+	}
+
+	if err := tt.Click("检查更新"); err != nil {
+		t.Fatalf("click 检查更新 button: %v", err)
+	}
+	tt.Frame()
+	upd.mu.Lock()
+	callsAfterZH := upd.checkCalls
+	upd.mu.Unlock()
+	if callsAfterZH != 2 {
+		t.Fatalf("expected CheckForUpdates count=2, got %d", callsAfterZH)
+	}
+
+	// Clear available version (up to date) -> shows 已是最新.
+	upd.mu.Lock()
+	upd.availableVersion = ""
+	upd.mu.Unlock()
+	upd.notify()
+	waitForText(t, tt, "已是最新", 2*time.Second)
+
+	assertReactiveClean(t, tt)
+}

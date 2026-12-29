@@ -80,7 +80,12 @@ func (a *App) pageSettings(c *ui.Context) {
 
 				insetDivider(14)
 
-				// Row 2: Configuration Backup (+ inline collapsible JSON paste area)
+				// Row 2: Software Update
+				a.softwareUpdateRow()
+
+				insetDivider(14)
+
+				// Row 3: Configuration Backup (+ inline collapsible JSON paste area)
 				ui.Column().Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(10)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(8)).Children(func() {
 						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -208,7 +213,7 @@ func (a *App) pageSettings(c *ui.Context) {
 
 				insetDivider(14)
 
-				// Row 3: Collapsible Hardware & Audio Diagnostics (inside the unified General group!)
+				// Row 4: Collapsible Hardware & Audio Diagnostics (inside the unified General group!)
 				a.hardwareDiagnosticsRow(c)
 			})
 		})
@@ -308,6 +313,106 @@ func (a *App) pageSettings(c *ui.Context) {
 				ui.Text("·").Style(stSmallMuted)
 				a.creditLinkGhost(c, "HD838A/remote-mic-app", "https://github.com/HD838A/remote-mic-app")
 			})
+		})
+	})
+}
+
+func formatVersionPill(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	if v == "" {
+		return ""
+	}
+	return "v" + v
+}
+
+func (a *App) softwareUpdateRow() {
+	canToggleAuto := a.updates != nil && a.updates.SetAutomaticChecks != nil
+	canCheck := a.updates != nil && a.updates.CheckForUpdates != nil
+
+	ui.Row().Style(s.Width(s.Fill), s.Padding(11, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			kIcon(kubaiRotateCw, 15, s.Palette.TextMuted)
+			ui.Text(a.t("Software Update", "软件更新")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+
+			ui.Show(func() bool {
+				return formatVersionPill(a.updateState.Get().Version) != ""
+			}, func() {
+				ui.Text(func() string {
+					return formatVersionPill(a.updateState.Get().Version)
+				}).Style(stPillMuted, s.Font("Menlo"))
+			})
+
+			ui.Show(func() bool {
+				st := a.updateState.Get()
+				return formatVersionPill(st.AvailableVersion) != "" || !st.Enabled || !st.LastCheck.IsZero()
+			}, func() {
+				ui.Text(func() string {
+					st := a.updateState.Get()
+					lang := a.lang()
+					if ver := formatVersionPill(st.AvailableVersion); ver != "" {
+						return tr(lang, ver+" available", "有新版本 "+ver)
+					}
+					if !st.Enabled {
+						return tr(lang, "Dev Build", "开发构建")
+					}
+					return tr(lang, "Up to Date", "已是最新")
+				}).Tooltip(func() string {
+					st := a.updateState.Get()
+					if st.LastCheck.IsZero() {
+						return ""
+					}
+					ts := st.LastCheck.Local().Format("2006-01-02 15:04")
+					return tr(a.lang(), "Last checked: "+ts, "上次检查："+ts)
+				}).Style(
+					stPillBase,
+					s.Background(func() s.Color {
+						if formatVersionPill(a.updateState.Get().AvailableVersion) != "" {
+							return colorAccentBg
+						}
+						return colorMutedBg
+					}),
+					s.TextColor(func() s.Color {
+						if formatVersionPill(a.updateState.Get().AvailableVersion) != "" {
+							return colorAccentFg
+						}
+						return s.Palette.TextMuted
+					}),
+				)
+			})
+		})
+
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(a.t("Auto", "自动检查")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				a.syncedUpdateSwitch(
+					a.t("Automatic Update Checks", "自动检查更新"),
+					func(st updateState) bool { return st.AutomaticChecks },
+					func(on bool) {
+						if a.updates != nil && a.updates.SetAutomaticChecks != nil {
+							a.updates.SetAutomaticChecks(on)
+							a.updateState.Set(a.updates.snapshot())
+						}
+					},
+				).Disabled(!canToggleAuto)
+			})
+
+			ui.ButtonBase().
+				Label(a.t("Check for Updates", "检查更新")).
+				Style(stActionChipBtn).
+				Disabled(!canCheck).
+				OnClick(func() {
+					if a.updates != nil && a.updates.CheckForUpdates != nil {
+						a.updates.CheckForUpdates()
+					}
+				}).
+				Children(func() {
+					kIcon(kubaiDownload, 13, s.Palette.TextMuted)
+					ui.Text(a.t("Check", "检查更新")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+				})
 		})
 	})
 }

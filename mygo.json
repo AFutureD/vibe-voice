@@ -3,10 +3,21 @@
   "slug": "xiaomi-remote",
   "identifier": "app.huanan.vibevoice",
   "version": "0.1.0",
+  "copyright": "© 2026 Huanan Dong",
+  "license": "MIT",
   "out": "build",
+  "updates": {
+    "publicKey": "vREmmrh5bsQGu5XK6iCx7K/ejMdbDzvi74Gyfq0eSQM=",
+    "github": "AFutureD/xiaomi-remote-control-vide",
+    "tagPrefix": "v",
+    "deltas": 3
+  },
   "macos": {
     "minimumSystemVersion": "13.0",
+    "dmgTitle": "Xiaomi Remote",
+    "formats": ["dmg"],
     "infoPlist": {
+      "LSApplicationCategoryType": "public.app-category.utilities",
       "NSBluetoothAlwaysUsageDescription": "Xiaomi Remote uses Bluetooth Low Energy to discover, connect to, and receive audio and button events from Xiaomi Bluetooth remote controls.",
       "NSMicrophoneUsageDescription": "Xiaomi Remote optionally accesses microphone devices for voice routing and fallback audio input."
     }

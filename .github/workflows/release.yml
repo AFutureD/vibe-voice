@@ -1,0 +1,195 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: Validate tag & create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify tag matches mygo.json and CHANGELOG.md
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version mygo.json)"
+          if [ -z "$version" ] || [ "$version" = "null" ]; then
+            echo "::error::mygo.json is missing a valid .version field"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v${version}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match mygo.json version v${version}"
+            exit 1
+          fi
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::CHANGELOG.md is missing"
+            exit 1
+          fi
+          version_re="$(printf '%s' "$version" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
+          if ! grep -Eq "^## (\[)?${version_re}(\])?( |$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md is missing a section for ${version} (expected '## ${version}' or '## [${version}]')"
+            exit 1
+          fi
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+
+  build-macos:
+    name: Build, sign, notarize & upload (macOS arm64)
+    needs: prepare-release
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Verify toolchain, native modules & tests
+        run: |
+          set -euo pipefail
+          go version
+          xcodebuild -version
+          swift --version
+          go tool mygo native check ./modules/ble
+          go tool mygo native check ./modules/macos
+          go tool mygo vet .
+          CGO_ENABLED=0 go test -race -count=1 ./...
+
+      - name: Import Developer ID certificate & configure Apple notarization
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          missing=()
+          [ -n "${MACOS_CERTIFICATE:-}" ] || missing+=("MACOS_CERTIFICATE")
+          [ -n "${MACOS_CERTIFICATE_PASSWORD:-}" ] || missing+=("MACOS_CERTIFICATE_PASSWORD")
+          [ -n "${APPLE_API_KEY_P8:-}" ] || missing+=("APPLE_API_KEY_P8")
+          [ -n "${APPLE_API_KEY_ID:-}" ] || missing+=("APPLE_API_KEY_ID")
+          [ -n "${APPLE_API_ISSUER_ID:-}" ] || missing+=("APPLE_API_ISSUER_ID")
+          [ -n "${MYGO_UPDATER_PRIVATE_KEY:-}" ] || missing+=("MYGO_UPDATER_PRIVATE_KEY")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub Secrets: ${missing[*]}"
+            exit 1
+          fi
+
+          cert_file="$RUNNER_TEMP/certificate.p12"
+          auth_key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$cert_file" "$auth_key"' EXIT
+
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 24)"
+
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+
+          printf '%s' "$MACOS_CERTIFICATE" | tr -d '[:space:]' | base64 --decode > "$cert_file"
+          security import "$cert_file" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$cert_file"
+
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain
+          security default-keychain -d user -s "$keychain"
+
+          identity="${MACOS_SIGNING_IDENTITY:-}"
+          if [ -z "$identity" ]; then
+            identity="$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+          fi
+          if [ -z "$identity" ]; then
+            echo "::error::No 'Developer ID Application' identity found in imported .p12 certificate"
+            exit 1
+          fi
+          echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+          # Accept APPLE_API_KEY_P8 either as raw PEM text or as base64-encoded .p8
+          if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_API_KEY_P8" | tr -d '\r' > "$auth_key"
+          else
+            printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$auth_key"
+          fi
+          chmod 600 "$auth_key"
+          if ! grep -q "BEGIN PRIVATE KEY" "$auth_key"; then
+            echo "::error::APPLE_API_KEY_P8 did not decode to a valid PEM private key"
+            exit 1
+          fi
+
+          xcrun notarytool store-credentials notary \
+            --key "$auth_key" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --keychain "$keychain"
+          rm -f "$auth_key"
+
+          jq --arg kc "$keychain" \
+            '.macos.notarize = {keychainProfile: "notary", keychain: $kc}' \
+            mygo.json > "$RUNNER_TEMP/mygo.json"
+          mv "$RUNNER_TEMP/mygo.json" mygo.json
+
+      - name: Build, sign, notarize & upload macOS arm64 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MYGO_UPDATER_PRIVATE_KEY:-}" ]; then
+            echo "::error::MYGO_UPDATER_PRIVATE_KEY secret is empty"
+            exit 1
+          fi
+          go tool mygo build -platform darwin/arm64 -sign "$SIGNING_IDENTITY" -upload
+
+      - name: Verify code signature, Gatekeeper & stapled notarization tickets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          app="build/darwin-arm64/Xiaomi Remote.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          xcrun stapler validate "$app"
+
+          dmgs=(build/darwin-arm64/*.dmg)
+          if [ "${#dmgs[@]}" -eq 0 ]; then
+            echo "::error::No DMG artifact found in build/darwin-arm64/"
+            exit 1
+          fi
+          for dmg in "${dmgs[@]}"; do
+            xcrun stapler validate "$dmg"
+          done
+
+  publish:
+    name: Publish GitHub Release
+    needs: build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=(--draft=false)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
