@@ -44,6 +44,19 @@ final class NativeStage3d: Stage, @unchecked Sendable {
         "tv": "Btn_TV",
     ]
 
+    private static let frostedMetalButtonNodes: Set<String> = [
+        "Btn_Power",
+        "Btn_Voice",
+    ]
+
+    private static let matteStandardButtonNodes: Set<String> = [
+        "Btn_OK",
+        "Btn_Back",
+        "Btn_Home",
+        "Btn_Menu",
+        "Btn_TV",
+    ]
+
     private static let nodeToStandardButton: [String: String] = [
         "Btn_Power": "power",
         "Btn_Voice": "voice",
@@ -200,6 +213,7 @@ final class NativeStage3d: Stage, @unchecked Sendable {
 
         applyFrostedAluminumFinish()
         cacheInteractiveNodes()
+        installButtonHighlightShaders()
     }
 
     // MARK: - Stage Protocol
@@ -461,6 +475,160 @@ final class NativeStage3d: Stage, @unchecked Sendable {
     _surface.roughness = clamp(_surface.roughness + microRough, 0.04, 0.98);
     """
 
+    /// Combined frosted anodized aluminum + icon-preserving highlight shader for silver buttons
+    /// (`Btn_Power`, `Btn_Voice`). Preserves dark laser-etched ink crispness when glowing.
+    private static let frostedMetalButtonSurfaceShader = """
+    uniform sampler2D frostedNormalMap;
+    uniform float frostedScale;
+    uniform float frostedStrength;
+    uniform vec4 btnGlow;
+
+    #pragma body
+    vec3 objPos = (scn_node.inverseModelViewTransform * vec4(_surface.position, 1.0)).xyz;
+    vec3 objN = normalize((scn_node.inverseModelViewTransform * vec4(_surface.normal, 0.0)).xyz);
+    vec3 blendW = abs(objN);
+    blendW = blendW * blendW * blendW * blendW;
+    blendW /= max(blendW.x + blendW.y + blendW.z, 1e-5);
+
+    vec2 nXY = texture2D(frostedNormalMap, objPos.xy * frostedScale).xy * 2.0 - 1.0;
+    vec2 nYZ = texture2D(frostedNormalMap, objPos.yz * frostedScale).xy * 2.0 - 1.0;
+    vec2 nXZ = texture2D(frostedNormalMap, objPos.xz * frostedScale).xy * 2.0 - 1.0;
+
+    vec3 dN = vec3(nXY.x, nXY.y, 0.0) * blendW.z
+            + vec3(0.0, nYZ.x, nYZ.y) * blendW.x
+            + vec3(nXZ.x, 0.0, nXZ.y) * blendW.y;
+    dN -= objN * dot(dN, objN);
+
+    // Keep laser-etched dark ink markings (low metalness) crisp while bead-blasting bare aluminum.
+    float metalMask = smoothstep(0.20, 0.65, _surface.metalness);
+    vec3 perturbedObjN = normalize(objN + dN * (frostedStrength * metalMask));
+    _surface.normal = normalize((scn_node.modelViewTransform * vec4(perturbedObjN, 0.0)).xyz);
+
+    // Subtle 360-degree satin micro-roughness sparkle coherent with the triplanar bead grain.
+    float microRough = (nXY.x * blendW.z + nYZ.x * blendW.x + nXZ.x * blendW.y) * 0.022 * metalMask;
+    _surface.roughness = clamp(_surface.roughness + microRough, 0.04, 0.98);
+
+    if (btnGlow.a > 0.0001) {
+        float w = clamp(btnGlow.a, 0.0, 1.0) * metalMask;
+        float frontMask = smoothstep(-0.05, 0.65, objN.z);
+        float keyShade = 0.78 + 0.22 * clamp(dot(objN, normalize(vec3(-0.42, 0.36, 0.84))), 0.0, 1.0);
+        float bevelShade = mix(0.35, 1.0, frontMask) * keyShade;
+        // Tame bright silver IBL reflection slightly under glow so accent hue stays vivid,
+        // while keeping dark laser-etched icons (metalMask == 0) razor-sharp and legible.
+        _surface.diffuse.rgb = mix(_surface.diffuse.rgb, _surface.diffuse.rgb * 0.32, w);
+        _surface.metalness = mix(_surface.metalness, _surface.metalness * 0.35, w);
+        _surface.emission.rgb += btnGlow.rgb * (w * bevelShade * 1.15);
+    }
+    """
+
+    /// Sculpted 3D highlight shader for single matte-black buttons (`Btn_OK`, `Btn_Back`,
+    /// `Btn_Home`, `Btn_Menu`, `Btn_TV`). Preserves 3D bevel contours and keeps printed white
+    /// icons crisp and legible.
+    private static let matteButtonSurfaceShader = """
+    uniform vec4 btnGlow;
+
+    #pragma body
+    if (btnGlow.a > 0.0001) {
+        vec3 objN = normalize((scn_node.inverseModelViewTransform * vec4(_surface.normal, 0.0)).xyz);
+        float frontMask = smoothstep(-0.05, 0.65, objN.z);
+        float keyShade = 0.76 + 0.24 * clamp(dot(objN, normalize(vec3(-0.42, 0.36, 0.84))), 0.0, 1.0);
+        float bevelShade = mix(0.30, 1.0, frontMask) * keyShade;
+
+        float diffLuma = dot(_surface.diffuse.rgb, vec3(0.299, 0.587, 0.114));
+        float iconMask = smoothstep(0.08, 0.36, diffLuma);
+        float level = clamp(btnGlow.a, 0.0, 1.0);
+
+        vec3 bodyEmit = btnGlow.rgb * (level * bevelShade * 1.42);
+        vec3 iconEmit = vec3(1.18) * level;
+        _surface.emission.rgb += mix(bodyEmit, iconEmit, iconMask * 0.88);
+    }
+    """
+
+    /// Two-zone vertical highlight shader for `Btn_Volume_Rocker`.
+    /// Lights ONLY the upper `+` half for `vol_up` and ONLY the lower `-` half for `vol_down`,
+    /// with a smooth feathered transition centered at the exact rocker midpoint (y = 0.010483 m)
+    /// and seamless summation if both zones are active simultaneously.
+    private static let volumeRockerSurfaceShader = """
+    uniform vec4 volUpGlow;
+    uniform vec4 volDownGlow;
+
+    #pragma body
+    if (volUpGlow.a > 0.0001 || volDownGlow.a > 0.0001) {
+        vec3 objPos = (scn_node.inverseModelViewTransform * vec4(_surface.position, 1.0)).xyz;
+        vec3 objN = normalize((scn_node.inverseModelViewTransform * vec4(_surface.normal, 0.0)).xyz);
+
+        // Local vertical coordinate normalized to [-1, +1] across the rocker height (half-height 13.143 mm).
+        float ny = (objPos.y - 0.010483) / 0.013143;
+        float maskUp = smoothstep(-0.20, 0.20, ny);
+        float maskDown = smoothstep(-0.20, 0.20, -ny);
+
+        float wUp = clamp(volUpGlow.a, 0.0, 1.0) * maskUp;
+        float wDown = clamp(volDownGlow.a, 0.0, 1.0) * maskDown;
+        float rawSum = wUp + wDown;
+
+        if (rawSum > 0.0001) {
+            float shaped = pow(clamp(rawSum, 0.0, 1.0), 1.5);
+            vec3 glowRGB = (volUpGlow.rgb * wUp + volDownGlow.rgb * wDown) * (shaped / rawSum);
+            float frontMask = smoothstep(-0.05, 0.65, objN.z);
+            float keyShade = 0.76 + 0.24 * clamp(dot(objN, normalize(vec3(-0.42, 0.36, 0.84))), 0.0, 1.0);
+            float bevelShade = mix(0.30, 1.0, frontMask) * keyShade;
+
+            float diffLuma = dot(_surface.diffuse.rgb, vec3(0.299, 0.587, 0.114));
+            float iconMask = smoothstep(0.08, 0.36, diffLuma);
+
+            vec3 bodyEmit = glowRGB * (bevelShade * 1.42);
+            vec3 iconEmit = vec3(1.18) * shaped;
+            _surface.emission.rgb += mix(bodyEmit, iconEmit, iconMask * 0.88);
+        }
+    }
+    """
+
+    /// Four-sector directional highlight shader for `Btn_DPad_Ring`.
+    /// Lights ONLY the pressed 90-degree directional quadrant (`up` / `down` / `left` / `right`)
+    /// around center (0.0, 0.041014) using branch-cut-free unit dot products with smooth angular
+    /// feathering across the ±45° diagonals.
+    private static let dpadRingSurfaceShader = """
+    uniform vec4 dpadUpGlow;
+    uniform vec4 dpadDownGlow;
+    uniform vec4 dpadLeftGlow;
+    uniform vec4 dpadRightGlow;
+
+    #pragma body
+    if (dpadUpGlow.a > 0.0001 || dpadDownGlow.a > 0.0001 || dpadLeftGlow.a > 0.0001 || dpadRightGlow.a > 0.0001) {
+        vec3 objPos = (scn_node.inverseModelViewTransform * vec4(_surface.position, 1.0)).xyz;
+        vec3 objN = normalize((scn_node.inverseModelViewTransform * vec4(_surface.normal, 0.0)).xyz);
+
+        vec2 d = objPos.xy - vec2(0.0, 0.041014);
+        vec2 dir = d / max(length(d), 1e-6);
+
+        // Smooth 90-degree cardinal lobes centered on the ±45° quadrant boundaries
+        // (cos(32°) ≈ 0.848, cos(45°) ≈ 0.707, cos(57°) ≈ 0.545).
+        float mUp = smoothstep(0.54, 0.85, dir.y);
+        float mDown = smoothstep(0.54, 0.85, -dir.y);
+        float mLeft = smoothstep(0.54, 0.85, -dir.x);
+        float mRight = smoothstep(0.54, 0.85, dir.x);
+
+        float wUp = clamp(dpadUpGlow.a, 0.0, 1.0) * mUp;
+        float wDown = clamp(dpadDownGlow.a, 0.0, 1.0) * mDown;
+        float wLeft = clamp(dpadLeftGlow.a, 0.0, 1.0) * mLeft;
+        float wRight = clamp(dpadRightGlow.a, 0.0, 1.0) * mRight;
+        float rawSum = wUp + wDown + wLeft + wRight;
+
+        if (rawSum > 0.0001) {
+            float shaped = pow(clamp(rawSum, 0.0, 1.0), 1.5);
+            vec3 glowRGB = (dpadUpGlow.rgb * wUp
+                          + dpadDownGlow.rgb * wDown
+                          + dpadLeftGlow.rgb * wLeft
+                          + dpadRightGlow.rgb * wRight) * (shaped / rawSum);
+
+            float frontMask = smoothstep(-0.05, 0.65, objN.z);
+            float keyShade = 0.76 + 0.24 * clamp(dot(objN, normalize(vec3(-0.42, 0.36, 0.84))), 0.0, 1.0);
+            float bevelShade = mix(0.30, 1.0, frontMask) * keyShade;
+            _surface.emission.rgb += glowRGB * (bevelShade * 1.42);
+        }
+    }
+    """
+
     /// Applies tactile bead-blasted frosted anodized aluminum finishing strictly to the silver
     /// metallic materials (body shell + power/voice buttons), leaving matte-black buttons,
     /// socket wells, dark endcaps, and laser-etched NFC/xiaomi/Power/Mic ink crisp and intact.
@@ -494,7 +662,14 @@ final class NativeStage3d: Stage, @unchecked Sendable {
                         mat.setValue(normalSamplerProp, forKey: "frostedNormalMap")
                         mat.setValue(NSNumber(value: spec.triplanarScaleMeters), forKey: "frostedScale")
                         mat.setValue(NSNumber(value: spec.normalIntensity), forKey: "frostedStrength")
-                        mat.shaderModifiers = [.surface: Self.frostedAluminumSurfaceShader]
+                        if Self.frostedMetalButtonNodes.contains(spec.nodeName) {
+                            mat.setValue(Self.zeroGlowVectorValue, forKey: "btnGlow")
+                            mat.emission.contents = NSColor.black
+                            mat.emission.intensity = 1.0
+                            mat.shaderModifiers = [.surface: Self.frostedMetalButtonSurfaceShader]
+                        } else {
+                            mat.shaderModifiers = [.surface: Self.frostedAluminumSurfaceShader]
+                        }
                     }
 
                     if let remappedRoughness = Self.makeFrostedRoughnessMap(
@@ -539,6 +714,42 @@ final class NativeStage3d: Stage, @unchecked Sendable {
         }
     }
 
+    private static let zeroGlowVectorValue = NSValue(scnVector4: SCNVector4(0, 0, 0, 0))
+
+    private func installButtonHighlightShaders() {
+        for nodeName in Self.matteStandardButtonNodes {
+            guard let materials = cachedMaterials[nodeName] else { continue }
+            for mat in materials {
+                mat.emission.contents = NSColor.black
+                mat.emission.intensity = 1.0
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "btnGlow")
+                mat.shaderModifiers = [.surface: Self.matteButtonSurfaceShader]
+            }
+        }
+
+        if let materials = cachedMaterials["Btn_Volume_Rocker"] {
+            for mat in materials {
+                mat.emission.contents = NSColor.black
+                mat.emission.intensity = 1.0
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "volUpGlow")
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "volDownGlow")
+                mat.shaderModifiers = [.surface: Self.volumeRockerSurfaceShader]
+            }
+        }
+
+        if let materials = cachedMaterials["Btn_DPad_Ring"] {
+            for mat in materials {
+                mat.emission.contents = NSColor.black
+                mat.emission.intensity = 1.0
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadUpGlow")
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadDownGlow")
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadLeftGlow")
+                mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadRightGlow")
+                mat.shaderModifiers = [.surface: Self.dpadRingSurfaceShader]
+            }
+        }
+    }
+
     private func applySceneStateLocked(cameraState: CameraState, buttons: [ButtonVisual]) {
         let yaw = cameraState.yawRad.isFinite ? cameraState.yawRad : 0.0
         let pitch = cameraState.pitchRad.isFinite ? cameraState.pitchRad : 0.0
@@ -559,26 +770,51 @@ final class NativeStage3d: Stage, @unchecked Sendable {
             if let base = baseTransforms[name] {
                 node.simdTransform = base
             }
-            if let materials = cachedMaterials[name] {
+            guard let materials = cachedMaterials[name] else { continue }
+            if name == "Bottom_LED" {
                 for mat in materials {
                     mat.emission.contents = NSColor.black
                     mat.emission.intensity = 0.0
                 }
+            } else if name == "Btn_Volume_Rocker" {
+                for mat in materials {
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "volUpGlow")
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "volDownGlow")
+                }
+            } else if name == "Btn_DPad_Ring" {
+                for mat in materials {
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadUpGlow")
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadDownGlow")
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadLeftGlow")
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "dpadRightGlow")
+                }
+            } else {
+                for mat in materials {
+                    mat.setValue(Self.zeroGlowVectorValue, forKey: "btnGlow")
+                }
             }
         }
 
-        // Accumulate multi-zone controls (D-Pad ring and Volume rocker) across ButtonVisual entries.
+        // Accumulate multi-zone controls (D-Pad ring and Volume rocker) independently per zone.
         var dpadUp: Float = 0
         var dpadDown: Float = 0
         var dpadLeft: Float = 0
         var dpadRight: Float = 0
-        var dpadGlow: Double = 0
-        var dpadGlowRGB: UInt32 = 0
+        var dpadUpGlow: Double = 0
+        var dpadUpRGB: UInt32 = 0
+        var dpadDownGlow: Double = 0
+        var dpadDownRGB: UInt32 = 0
+        var dpadLeftGlow: Double = 0
+        var dpadLeftRGB: UInt32 = 0
+        var dpadRightGlow: Double = 0
+        var dpadRightRGB: UInt32 = 0
 
         var volUp: Float = 0
         var volDown: Float = 0
-        var volGlow: Double = 0
-        var volGlowRGB: UInt32 = 0
+        var volUpGlow: Double = 0
+        var volUpRGB: UInt32 = 0
+        var volDownGlow: Double = 0
+        var volDownRGB: UInt32 = 0
 
         for btn in buttons {
             let pressed = Self.clampUnit(btn.pressed)
@@ -592,11 +828,9 @@ final class NativeStage3d: Stage, @unchecked Sendable {
                     }
                 }
                 if glow > 0, let materials = cachedMaterials[nodeName] {
-                    let color = Self.colorFromRGB(btn.glowHexRGB)
-                    let intensity = CGFloat(glow * 0.85)
+                    let glowVal = Self.glowVectorValue(hexRGB: btn.glowHexRGB, glow: glow)
                     for mat in materials {
-                        mat.emission.contents = color
-                        mat.emission.intensity = intensity
+                        mat.setValue(glowVal, forKey: "btnGlow")
                     }
                 }
                 continue
@@ -605,22 +839,22 @@ final class NativeStage3d: Stage, @unchecked Sendable {
             switch btn.name {
             case "up":
                 dpadUp = max(dpadUp, Float(pressed))
-                if glow > dpadGlow { dpadGlow = glow; dpadGlowRGB = btn.glowHexRGB }
+                if glow > dpadUpGlow { dpadUpGlow = glow; dpadUpRGB = btn.glowHexRGB }
             case "down":
                 dpadDown = max(dpadDown, Float(pressed))
-                if glow > dpadGlow { dpadGlow = glow; dpadGlowRGB = btn.glowHexRGB }
+                if glow > dpadDownGlow { dpadDownGlow = glow; dpadDownRGB = btn.glowHexRGB }
             case "left":
                 dpadLeft = max(dpadLeft, Float(pressed))
-                if glow > dpadGlow { dpadGlow = glow; dpadGlowRGB = btn.glowHexRGB }
+                if glow > dpadLeftGlow { dpadLeftGlow = glow; dpadLeftRGB = btn.glowHexRGB }
             case "right":
                 dpadRight = max(dpadRight, Float(pressed))
-                if glow > dpadGlow { dpadGlow = glow; dpadGlowRGB = btn.glowHexRGB }
+                if glow > dpadRightGlow { dpadRightGlow = glow; dpadRightRGB = btn.glowHexRGB }
             case "vol_up":
                 volUp = max(volUp, Float(pressed))
-                if glow > volGlow { volGlow = glow; volGlowRGB = btn.glowHexRGB }
+                if glow > volUpGlow { volUpGlow = glow; volUpRGB = btn.glowHexRGB }
             case "vol_down":
                 volDown = max(volDown, Float(pressed))
-                if glow > volGlow { volGlow = glow; volGlowRGB = btn.glowHexRGB }
+                if glow > volDownGlow { volDownGlow = glow; volDownRGB = btn.glowHexRGB }
             case "led":
                 if glow > 0, let materials = cachedMaterials["Bottom_LED"] {
                     let color = Self.colorFromRGB(btn.glowHexRGB)
@@ -650,12 +884,22 @@ final class NativeStage3d: Stage, @unchecked Sendable {
                 dz: dz
             )
         }
-        if dpadGlow > 0, let materials = cachedMaterials["Btn_DPad_Ring"] {
-            let color = Self.colorFromRGB(dpadGlowRGB)
-            let intensity = CGFloat(dpadGlow * 0.85)
-            for mat in materials {
-                mat.emission.contents = color
-                mat.emission.intensity = intensity
+        if let materials = cachedMaterials["Btn_DPad_Ring"] {
+            if dpadUpGlow > 0 {
+                let v = Self.glowVectorValue(hexRGB: dpadUpRGB, glow: dpadUpGlow)
+                for mat in materials { mat.setValue(v, forKey: "dpadUpGlow") }
+            }
+            if dpadDownGlow > 0 {
+                let v = Self.glowVectorValue(hexRGB: dpadDownRGB, glow: dpadDownGlow)
+                for mat in materials { mat.setValue(v, forKey: "dpadDownGlow") }
+            }
+            if dpadLeftGlow > 0 {
+                let v = Self.glowVectorValue(hexRGB: dpadLeftRGB, glow: dpadLeftGlow)
+                for mat in materials { mat.setValue(v, forKey: "dpadLeftGlow") }
+            }
+            if dpadRightGlow > 0 {
+                let v = Self.glowVectorValue(hexRGB: dpadRightRGB, glow: dpadRightGlow)
+                for mat in materials { mat.setValue(v, forKey: "dpadRightGlow") }
             }
         }
 
@@ -673,12 +917,14 @@ final class NativeStage3d: Stage, @unchecked Sendable {
                 dz: dz
             )
         }
-        if volGlow > 0, let materials = cachedMaterials["Btn_Volume_Rocker"] {
-            let color = Self.colorFromRGB(volGlowRGB)
-            let intensity = CGFloat(volGlow * 0.85)
-            for mat in materials {
-                mat.emission.contents = color
-                mat.emission.intensity = intensity
+        if let materials = cachedMaterials["Btn_Volume_Rocker"] {
+            if volUpGlow > 0 {
+                let v = Self.glowVectorValue(hexRGB: volUpRGB, glow: volUpGlow)
+                for mat in materials { mat.setValue(v, forKey: "volUpGlow") }
+            }
+            if volDownGlow > 0 {
+                let v = Self.glowVectorValue(hexRGB: volDownRGB, glow: volDownGlow)
+                for mat in materials { mat.setValue(v, forKey: "volDownGlow") }
             }
         }
 
@@ -1341,6 +1587,22 @@ final class NativeStage3d: Stage, @unchecked Sendable {
         let g = CGFloat((hexRGB >> 8) & 0xFF) / 255.0
         let b = CGFloat(hexRGB & 0xFF) / 255.0
         return NSColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    /// Converts a 24-bit sRGB hex accent + glow intensity into a SceneKit shader uniform `vec4`
+    /// calibrated for our HDR filmic camera (`exposureOffset` -0.24..-0.14) so warm accents like
+    /// Xiaomi Orange (`0xFF6900`) render vibrantly without collapsing into dark brick-red.
+    private static func glowVectorValue(hexRGB: UInt32, glow: Double) -> NSValue {
+        let sr = Double((hexRGB >> 16) & 0xFF) / 255.0
+        let sg = Double((hexRGB >> 8) & 0xFF) / 255.0
+        let sb = Double(hexRGB & 0xFF) / 255.0
+        // Mildly softened linearization (gamma 1.60) preserves mid-channel hue fidelity
+        // (so Xiaomi Orange 0xFF6900 stays warm vibrant orange rather than brick-red)
+        // through SceneKit's HDR filmic tone curve.
+        let r = pow(sr, 1.60)
+        let g = pow(sg, 1.60)
+        let b = pow(sb, 1.60)
+        return NSValue(scnVector4: SCNVector4(CGFloat(r), CGFloat(g), CGFloat(b), CGFloat(glow)))
     }
 
     private static func clampUnit(_ value: Double) -> Double {

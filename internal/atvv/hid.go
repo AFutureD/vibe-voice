@@ -128,26 +128,25 @@ type GestureKind string
 const (
 	GestureSingleClick GestureKind = "single_click"
 	GestureDoubleClick GestureKind = "double_click"
-	GestureLongPress   GestureKind = "long_press"
+	GestureHoldTrigger GestureKind = "hold_trigger"
 	GestureHoldStart   GestureKind = "hold_start"
 	GestureHoldEnd     GestureKind = "hold_end"
 )
 
-// HoldMode controls how a held button behaves.
-type HoldMode string
+// HoldKind controls how a held button behaves.
+type HoldKind string
 
 const (
-	HoldOnce         HoldMode = "once"
-	HoldRepeatSingle HoldMode = "repeat_single"
-	HoldRepeatLong   HoldMode = "repeat_long"
-	HoldSingleHold   HoldMode = "single_hold"
-	HoldLongHold     HoldMode = "long_hold"
+	HoldNone         HoldKind = "none"
+	HoldRepeatSingle HoldKind = "repeat_single"
+	HoldTrigger      HoldKind = "trigger"
+	HoldKeep         HoldKind = "hold_key"
 )
 
-// IsValidHoldMode reports whether m is a supported HoldMode.
-func IsValidHoldMode(m HoldMode) bool {
-	switch m {
-	case HoldOnce, HoldRepeatSingle, HoldRepeatLong, HoldSingleHold, HoldLongHold:
+// IsValidHoldKind reports whether k is a supported HoldKind.
+func IsValidHoldKind(k HoldKind) bool {
+	switch k {
+	case HoldNone, HoldRepeatSingle, HoldTrigger, HoldKeep:
 		return true
 	default:
 		return false
@@ -183,12 +182,13 @@ func (RealScheduler) AfterFunc(d time.Duration, f func()) TimerHandle {
 
 // GestureConfig configures timing thresholds and per-button capabilities for GestureRecognizer.
 type GestureConfig struct {
-	DoubleClickDelay time.Duration // Clamped to [50ms, 500ms], default 300ms.
-	LongPressDelay   time.Duration // Clamped to [300ms, 1000ms], default 550ms.
-	RepeatInterval   time.Duration // Default 100ms.
-	HoldModeFor      func(RemoteButton) HoldMode
-	HasDoubleClick   func(RemoteButton) bool
-	HasLongPress     func(RemoteButton) bool
+	DoubleClickDelay     time.Duration // Clamped [50ms, 500ms], default 300ms
+	LongPressDelay       time.Duration // Clamped [300ms, 1000ms], default 550ms
+	RepeatInterval       time.Duration // Default 100ms
+	HoldKindFor          func(RemoteButton) HoldKind
+	HoldRepeatFor        func(RemoteButton) bool // true => HoldTrigger repeats while held
+	HoldKeepImmediateFor func(RemoteButton) bool // true => HoldKeep starts on Press instead of after LongPressDelay
+	HasDoubleClick       func(RemoteButton) bool
 }
 
 func normalizeGestureConfig(cfg GestureConfig) GestureConfig {
@@ -217,18 +217,18 @@ func normalizeGestureConfig(cfg GestureConfig) GestureConfig {
 }
 
 type buttonState struct {
-	pressed            bool
-	holdActive         bool
-	longOrRepeatFired  bool
-	awaitingDouble     bool
-	pressGen           uint64
-	longTimer          TimerHandle
-	repeatTimer        TimerHandle
-	doubleClickTimer   TimerHandle
+	pressed           bool
+	holdActive        bool
+	longOrRepeatFired bool
+	awaitingDouble    bool
+	pressGen          uint64
+	longTimer         TimerHandle
+	repeatTimer       TimerHandle
+	doubleClickTimer  TimerHandle
 }
 
 // GestureRecognizer converts raw button press/release transitions into
-// SingleClick, DoubleClick, LongPress, Repeat, and HoldStart/HoldEnd events.
+// SingleClick, DoubleClick, HoldTrigger, Repeat, and HoldStart/HoldEnd events.
 type GestureRecognizer struct {
 	mu      sync.Mutex
 	cfg     GestureConfig
@@ -306,11 +306,10 @@ func (g *GestureRecognizer) Press(btn RemoteButton) {
 	gen := st.pressGen
 	st.longOrRepeatFired = false
 
-	mode := g.holdModeLocked(btn)
+	kind := g.holdKindLocked(btn)
 	hasDouble := g.hasDoubleClickLocked(btn)
-	hasLong := g.hasLongPressLocked(btn)
 
-	if mode == HoldSingleHold {
+	if kind == HoldKeep && g.holdKeepImmediateLocked(btn) {
 		stopTimer(&st.doubleClickTimer)
 		st.awaitingDouble = false
 		st.holdActive = true
@@ -331,7 +330,7 @@ func (g *GestureRecognizer) Press(btn RemoteButton) {
 		return
 	}
 
-	switch mode {
+	switch kind {
 	case HoldRepeatSingle:
 		if !hasDouble {
 			// Emit the first click immediately and repeat after LongPressDelay.
@@ -343,25 +342,21 @@ func (g *GestureRecognizer) Press(btn RemoteButton) {
 			g.onLongOrRepeatTimer(btn, gen, HoldRepeatSingle)
 		})
 
-	case HoldRepeatLong:
+	case HoldTrigger:
 		delay := g.cfg.LongPressDelay
 		st.longTimer = g.sched.AfterFunc(delay, func() {
-			g.onLongOrRepeatTimer(btn, gen, HoldRepeatLong)
+			g.onLongOrRepeatTimer(btn, gen, HoldTrigger)
 		})
 
-	case HoldLongHold:
+	case HoldKeep:
+		// Delayed HoldKeep (HoldKeepImmediateFor returned false).
 		delay := g.cfg.LongPressDelay
 		st.longTimer = g.sched.AfterFunc(delay, func() {
-			g.onLongOrRepeatTimer(btn, gen, HoldLongHold)
+			g.onLongOrRepeatTimer(btn, gen, HoldKeep)
 		})
 
-	default: // HoldOnce
-		if hasLong {
-			delay := g.cfg.LongPressDelay
-			st.longTimer = g.sched.AfterFunc(delay, func() {
-				g.onLongOrRepeatTimer(btn, gen, HoldOnce)
-			})
-		}
+	default: // HoldNone
+		// Nothing to arm on Press; handled on Release.
 	}
 
 	g.mu.Unlock()
@@ -433,7 +428,7 @@ func (g *GestureRecognizer) Reset() {
 	g.emit(ends)
 }
 
-func (g *GestureRecognizer) onLongOrRepeatTimer(btn RemoteButton, gen uint64, mode HoldMode) {
+func (g *GestureRecognizer) onLongOrRepeatTimer(btn RemoteButton, gen uint64, kind HoldKind) {
 	var ev GestureEvent
 	shouldEmit := false
 
@@ -446,25 +441,23 @@ func (g *GestureRecognizer) onLongOrRepeatTimer(btn RemoteButton, gen uint64, mo
 	st.longTimer = nil
 	st.longOrRepeatFired = true
 
-	switch mode {
-	case HoldOnce:
-		ev = GestureEvent{Button: btn, Kind: GestureLongPress}
-		shouldEmit = true
-
-	case HoldLongHold:
-		st.holdActive = true
-		ev = GestureEvent{Button: btn, Kind: GestureHoldStart}
-		shouldEmit = true
-
+	switch kind {
 	case HoldRepeatSingle:
 		ev = GestureEvent{Button: btn, Kind: GestureSingleClick, Repeat: true}
 		shouldEmit = true
 		g.scheduleRepeatLocked(btn, st, gen, GestureSingleClick)
 
-	case HoldRepeatLong:
-		ev = GestureEvent{Button: btn, Kind: GestureLongPress}
+	case HoldTrigger:
+		ev = GestureEvent{Button: btn, Kind: GestureHoldTrigger}
 		shouldEmit = true
-		g.scheduleRepeatLocked(btn, st, gen, GestureLongPress)
+		if g.holdRepeatLocked(btn) {
+			g.scheduleRepeatLocked(btn, st, gen, GestureHoldTrigger)
+		}
+
+	case HoldKeep:
+		st.holdActive = true
+		ev = GestureEvent{Button: btn, Kind: GestureHoldStart}
+		shouldEmit = true
 	}
 	g.mu.Unlock()
 
@@ -512,29 +505,36 @@ func (g *GestureRecognizer) stateForLocked(btn RemoteButton) *buttonState {
 	return st
 }
 
-func (g *GestureRecognizer) holdModeLocked(btn RemoteButton) HoldMode {
-	if g.cfg.HoldModeFor == nil {
-		return HoldOnce
+func (g *GestureRecognizer) holdKindLocked(btn RemoteButton) HoldKind {
+	if g.cfg.HoldKindFor == nil {
+		return HoldNone
 	}
-	m := g.cfg.HoldModeFor(btn)
-	if !IsValidHoldMode(m) {
-		return HoldOnce
+	k := g.cfg.HoldKindFor(btn)
+	if !IsValidHoldKind(k) {
+		return HoldNone
 	}
-	return m
+	return k
+}
+
+func (g *GestureRecognizer) holdRepeatLocked(btn RemoteButton) bool {
+	if g.cfg.HoldRepeatFor == nil {
+		return false
+	}
+	return g.cfg.HoldRepeatFor(btn)
+}
+
+func (g *GestureRecognizer) holdKeepImmediateLocked(btn RemoteButton) bool {
+	if g.cfg.HoldKeepImmediateFor == nil {
+		return false
+	}
+	return g.cfg.HoldKeepImmediateFor(btn)
 }
 
 func (g *GestureRecognizer) hasDoubleClickLocked(btn RemoteButton) bool {
 	if g.cfg.HasDoubleClick == nil {
-		return true
+		return false
 	}
 	return g.cfg.HasDoubleClick(btn)
-}
-
-func (g *GestureRecognizer) hasLongPressLocked(btn RemoteButton) bool {
-	if g.cfg.HasLongPress == nil {
-		return true
-	}
-	return g.cfg.HasLongPress(btn)
 }
 
 func (g *GestureRecognizer) emit(events []GestureEvent) {

@@ -284,10 +284,15 @@ func (m *fakeBLEManager) Connect(ctx context.Context, deviceID string) (ble.Devi
 // ---------------------------------------------------------------------------
 
 type hostEvent struct {
-	kind  string // "voice_key", "pcm", "drain", "key_stroke", "media", "mouse", "click", "scroll"
+	kind  string // "voice_key", "pcm", "drain", "key_stroke", "key_event", "media", "mouse", "click", "mouse_held", "scroll", "app_switcher"
 	label string
 	down  bool
 	n     int
+}
+
+type keyEventCall struct {
+	stroke macos.KeyStroke
+	down   bool
 }
 
 type voiceKeyMappingCall struct {
@@ -309,12 +314,17 @@ type fakeMacOSHost struct {
 	perms             macos.PermissionStatus
 	onCheckPerms      func()
 	openedPanes       []string
-	hidStartErr         error
-	hidStartCount       int
-	sendKeyStrokeErr    error
-	appSwitcherErr      error
-	appSwitcherActions  []string
-	callOrder           []string
+	hidStartErr        error
+	hidStartCount      int
+	sendKeyStrokeErr   error
+	sendKeyEventErr    error
+	setMouseHeldErr    error
+	appSwitcherErr     error
+	appSwitcherActions []string
+	keyEvents          []keyEventCall
+	mouseHeldCalls     []bool
+	releaseAllCount    int
+	callOrder          []string
 	voiceMappingCalls []voiceKeyMappingCall
 	clearMappingCalls [][2]int
 	voiceMappingCount int
@@ -471,6 +481,23 @@ func (h *fakeMacOSHost) SendKeyStroke(stroke macos.KeyStroke) error {
 	return nil
 }
 
+func (h *fakeMacOSHost) SendKeyEvent(stroke macos.KeyStroke, down bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sendKeyEventErr != nil {
+		return h.sendKeyEventErr
+	}
+	h.keyEvents = append(h.keyEvents, keyEventCall{stroke: stroke, down: down})
+	h.events = append(h.events, hostEvent{kind: "key_event", n: stroke.KeyCode, down: down})
+	return nil
+}
+
+func (h *fakeMacOSHost) getKeyEvents() []keyEventCall {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]keyEventCall(nil), h.keyEvents...)
+}
+
 func (h *fakeMacOSHost) AppSwitcherAction(action string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -492,6 +519,9 @@ func (h *fakeMacOSHost) clearEvents() {
 	h.mu.Lock()
 	h.events = nil
 	h.appSwitcherActions = nil
+	h.keyEvents = nil
+	h.mouseHeldCalls = nil
+	h.releaseAllCount = 0
 	h.mu.Unlock()
 }
 
@@ -521,6 +551,35 @@ func (h *fakeMacOSHost) ClickMouse() error {
 	defer h.mu.Unlock()
 	h.events = append(h.events, hostEvent{kind: "click"})
 	return nil
+}
+
+func (h *fakeMacOSHost) SetMouseButtonHeld(down bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.setMouseHeldErr != nil {
+		return h.setMouseHeldErr
+	}
+	h.mouseHeldCalls = append(h.mouseHeldCalls, down)
+	h.events = append(h.events, hostEvent{kind: "mouse_held", down: down})
+	return nil
+}
+
+func (h *fakeMacOSHost) getMouseHeldCalls() []bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]bool(nil), h.mouseHeldCalls...)
+}
+
+func (h *fakeMacOSHost) ReleaseAllHeldInputs() {
+	h.mu.Lock()
+	h.releaseAllCount++
+	h.mu.Unlock()
+}
+
+func (h *fakeMacOSHost) getReleaseAllCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.releaseAllCount
 }
 
 func (h *fakeMacOSHost) ScrollWheel(dy int) error {
@@ -802,7 +861,7 @@ func TestHIDGesturesExecuteHostActionsAndStats(t *testing.T) {
 	_, _ = st.UpdateSettings(func(s *store.Settings) {
 		m := s.ButtonMappings[atvv.ButtonOK]
 		m.DoubleClick = "mouse_click"
-		m.LongPress = "scroll_down"
+		m.Hold = store.HoldConfig{Kind: atvv.HoldTrigger, Action: "scroll_down"}
 		s.ButtonMappings[atvv.ButtonOK] = m
 	})
 
@@ -1647,4 +1706,470 @@ func TestWaveformTelemetryBinningRingWrapResetAndZeroAlloc(t *testing.T) {
 		t.Fatalf("unexpected Snapshot after new session reset: seq=%d startedAt=%v",
 			snapReset.WaveformSeq, snapReset.VoiceStartedAt)
 	}
+}
+
+func TestHoldRepeatSingleImmediateAndRepeat(t *testing.T) {
+	ctrl, _, host, sched := newAppSwitcherTestController(t)
+	defer ctrl.Close()
+
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.LongPressMs = 400
+		s.ButtonMappings[atvv.ButtonUp] = store.ButtonMapping{
+			SingleClick: "arrow_up",
+			Hold:        store.HoldConfig{Kind: atvv.HoldRepeatSingle},
+		}
+	})
+	host.clearEvents()
+
+	// Press emits first keystroke immediately (arrow_up = keyCode 126).
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonUp))
+	evs := host.getEvents()
+	if len(evs) != 1 || evs[0].kind != "key_stroke" || evs[0].n != 126 {
+		t.Fatalf("on Press: events = %+v, want 1 arrow_up key_stroke", evs)
+	}
+
+	// Just before LongPressDelay (399ms) -> no repeat yet.
+	sched.Advance(399 * time.Millisecond)
+	if got := len(host.getEvents()); got != 1 {
+		t.Fatalf("at 399ms: events = %d, want 1", got)
+	}
+
+	// Cross 400ms -> 2nd click; +250ms (500ms, 600ms) -> 3rd & 4th clicks.
+	sched.Advance(251 * time.Millisecond)
+	if got := len(host.getEvents()); got != 4 {
+		t.Fatalf("at 650ms: events = %d (%+v), want 4", got, host.getEvents())
+	}
+
+	// Release stops repeating cleanly.
+	host.emitHID()
+	sched.Advance(time.Second)
+	if got := len(host.getEvents()); got != 4 {
+		t.Fatalf("after release: events = %d, want 4", got)
+	}
+}
+
+func TestHoldTriggerOnceAndRepeat(t *testing.T) {
+	t.Run("Once", func(t *testing.T) {
+		ctrl, _, host, sched := newAppSwitcherTestController(t)
+		defer ctrl.Close()
+
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.LongPressMs = 400
+			s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+				SingleClick: "return",
+				Hold:        store.HoldConfig{Kind: atvv.HoldTrigger, Action: "scroll_down", Repeat: false},
+			}
+		})
+		host.clearEvents()
+
+		// Short tap -> SingleClick ("return" = 36) on release.
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		sched.Advance(100 * time.Millisecond)
+		host.emitHID()
+		evs := host.getEvents()
+		if len(evs) != 1 || evs[0].kind != "key_stroke" || evs[0].n != 36 {
+			t.Fatalf("short tap: events = %+v, want [key_stroke 36]", evs)
+		}
+
+		// Hold past 400ms -> scroll_down fires ONCE, no repeat, no return on release.
+		host.clearEvents()
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		sched.Advance(399 * time.Millisecond)
+		if got := len(host.getEvents()); got != 0 {
+			t.Fatalf("at 399ms: events = %+v, want []", host.getEvents())
+		}
+		sched.Advance(time.Millisecond)
+		evs = host.getEvents()
+		if len(evs) != 1 || evs[0].kind != "scroll" || evs[0].n != -4 {
+			t.Fatalf("at 400ms: events = %+v, want [scroll -4]", evs)
+		}
+		sched.Advance(500 * time.Millisecond)
+		host.emitHID()
+		if got := len(host.getEvents()); got != 1 {
+			t.Fatalf("HoldTrigger(Repeat=false) must fire once, got %+v", host.getEvents())
+		}
+	})
+
+	t.Run("Repeat", func(t *testing.T) {
+		ctrl, _, host, sched := newAppSwitcherTestController(t)
+		defer ctrl.Close()
+
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.LongPressMs = 400
+			s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+				SingleClick: "return",
+				Hold:        store.HoldConfig{Kind: atvv.HoldTrigger, Action: "scroll_down", Repeat: true},
+			}
+		})
+		host.clearEvents()
+
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		// 400ms -> 1st; 500ms -> 2nd; 600ms -> 3rd.
+		sched.Advance(650 * time.Millisecond)
+		host.emitHID()
+		sched.Advance(500 * time.Millisecond)
+
+		evs := host.getEvents()
+		if len(evs) != 3 {
+			t.Fatalf("HoldTrigger(Repeat=true) for 650ms: got %d events (%+v), want 3", len(evs), evs)
+		}
+		for i, ev := range evs {
+			if ev.kind != "scroll" || ev.n != -4 {
+				t.Fatalf("event[%d] = %+v, want scroll -4", i, ev)
+			}
+		}
+	})
+}
+
+func TestHoldKeepImmediateKeyStroke(t *testing.T) {
+	ctrl, _, host, sched := newAppSwitcherTestController(t)
+	defer ctrl.Close()
+
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+			SingleClick: "space",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+		}
+		s.ButtonMappings[atvv.ButtonMenu] = store.ButtonMapping{
+			SingleClick: "copy",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+		}
+	})
+	host.clearEvents()
+
+	// 1. Press ButtonOK -> immediate SendKeyEvent(space=49, true), NO SendKeyStroke.
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	kevs := host.getKeyEvents()
+	if len(kevs) != 1 || kevs[0].stroke.KeyCode != 49 || !kevs[0].down {
+		t.Fatalf("on Press: keyEvents = %+v, want [keyCode=49 down=true]", kevs)
+	}
+	for _, ev := range host.getEvents() {
+		if ev.kind == "key_stroke" {
+			t.Fatalf("immediate HoldKeep must not call SendKeyStroke, got %+v", host.getEvents())
+		}
+	}
+	if snap := ctrl.Snapshot(); snap.Stats.TotalPresses != 1 || snap.Stats.ActionCounts["space"] != 1 {
+		t.Fatalf("expected 1 press stat on HoldStart, got %+v", snap.Stats)
+	}
+
+	// Holding for 1s emits no additional key events or stats.
+	sched.Advance(time.Second)
+	if got := len(host.getKeyEvents()); got != 1 {
+		t.Fatalf("while held: keyEvents = %d, want 1", got)
+	}
+
+	// Release -> SendKeyEvent(space=49, false), stats stay at 1.
+	host.emitHID()
+	kevs = host.getKeyEvents()
+	if len(kevs) != 2 || kevs[1].stroke.KeyCode != 49 || kevs[1].down {
+		t.Fatalf("on Release: keyEvents = %+v, want [49 down, 49 up]", kevs)
+	}
+	if snap := ctrl.Snapshot(); snap.Stats.TotalPresses != 1 {
+		t.Fatalf("HoldEnd must not increment press stats, got %+v", snap.Stats)
+	}
+
+	// 2. Modifier-bearing preset (copy = Cmd+C, keyCode 8) preserves modifiers on down and up.
+	host.clearEvents()
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonMenu))
+	sched.Advance(100 * time.Millisecond)
+	host.emitHID()
+	kevs = host.getKeyEvents()
+	wantDown := macos.KeyStroke{KeyCode: 8, Cmd: true}
+	if len(kevs) != 2 || kevs[0].stroke != wantDown || !kevs[0].down || kevs[1].stroke != wantDown || kevs[1].down {
+		t.Fatalf("modifier HoldKeep keyEvents = %+v, want down+up of %+v", kevs, wantDown)
+	}
+}
+
+func TestHoldKeepDelayedKeyStroke(t *testing.T) {
+	ctrl, _, host, sched := newAppSwitcherTestController(t)
+	defer ctrl.Close()
+
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.LongPressMs = 400
+		s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+			SingleClick: "return",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep, Action: "space"},
+		}
+	})
+	host.clearEvents()
+
+	// 1. Short tap (<400ms) -> SendKeyStroke(return=36), zero SendKeyEvent calls.
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	sched.Advance(120 * time.Millisecond)
+	host.emitHID()
+	if got := host.getKeyEvents(); len(got) != 0 {
+		t.Fatalf("short tap on delayed HoldKeep must not call SendKeyEvent, got %+v", got)
+	}
+	evs := host.getEvents()
+	if len(evs) != 1 || evs[0].kind != "key_stroke" || evs[0].n != 36 {
+		t.Fatalf("short tap on delayed HoldKeep: events = %+v, want [key_stroke 36]", evs)
+	}
+
+	// 2. Hold >= 400ms -> SendKeyEvent(space=49, true) at 400ms, SendKeyEvent(space=49, false) on Release, no return!
+	host.clearEvents()
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	sched.Advance(399 * time.Millisecond)
+	if got := len(host.getKeyEvents()); got != 0 {
+		t.Fatalf("at 399ms: keyEvents = %+v, want []", host.getKeyEvents())
+	}
+	sched.Advance(time.Millisecond)
+	kevs := host.getKeyEvents()
+	if len(kevs) != 1 || kevs[0].stroke.KeyCode != 49 || !kevs[0].down {
+		t.Fatalf("at 400ms: keyEvents = %+v, want [49 down]", kevs)
+	}
+	sched.Advance(500 * time.Millisecond)
+	host.emitHID()
+	kevs = host.getKeyEvents()
+	if len(kevs) != 2 || kevs[1].stroke.KeyCode != 49 || kevs[1].down {
+		t.Fatalf("on Release: keyEvents = %+v, want [49 down, 49 up]", kevs)
+	}
+	for _, ev := range host.getEvents() {
+		if ev.kind == "key_stroke" {
+			t.Fatalf("delayed HoldKeep release must not leak SingleClick return, got %+v", host.getEvents())
+		}
+	}
+}
+
+func TestHoldKeepMouseClick(t *testing.T) {
+	ctrl, _, host, sched := newAppSwitcherTestController(t)
+	defer ctrl.Close()
+
+	// 1. Immediate HoldKeep mouse_click.
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.LongPressMs = 400
+		s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+			SingleClick: "mouse_click",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+		}
+	})
+	host.clearEvents()
+
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	if got := host.getMouseHeldCalls(); len(got) != 1 || !got[0] {
+		t.Fatalf("immediate mouse HoldKeep Press: calls = %v, want [true]", got)
+	}
+	sched.Advance(500 * time.Millisecond)
+	host.emitHID()
+	if got := host.getMouseHeldCalls(); len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("immediate mouse HoldKeep Release: calls = %v, want [true false]", got)
+	}
+	if snap := ctrl.Snapshot(); snap.Stats.TotalPresses != 1 || snap.Stats.ActionCounts["mouse_click"] != 1 {
+		t.Fatalf("expected 1 mouse_click stat, got %+v", snap.Stats)
+	}
+
+	// 2. Delayed HoldKeep mouse_click.
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+			SingleClick: "return",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep, Action: "mouse_click"},
+		}
+	})
+	host.clearEvents()
+
+	// Short tap -> return.
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	sched.Advance(100 * time.Millisecond)
+	host.emitHID()
+	if got := host.getMouseHeldCalls(); len(got) != 0 {
+		t.Fatalf("short tap on delayed mouse HoldKeep: calls = %v, want []", got)
+	}
+
+	// Hold >= 400ms -> SetMouseButtonHeld(true) then Release -> SetMouseButtonHeld(false).
+	host.clearEvents()
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	sched.Advance(400 * time.Millisecond)
+	if got := host.getMouseHeldCalls(); len(got) != 1 || !got[0] {
+		t.Fatalf("delayed mouse HoldKeep at 400ms: calls = %v, want [true]", got)
+	}
+	host.emitHID()
+	if got := host.getMouseHeldCalls(); len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("delayed mouse HoldKeep Release: calls = %v, want [true false]", got)
+	}
+}
+
+func TestHoldKeepFailSafeReleaseAllHeldInputs(t *testing.T) {
+	setupHeldSpace := func(t *testing.T) (*Controller, *fakeBLEManager, *fakeMacOSHost, *bridgeFakeScheduler) {
+		t.Helper()
+		ctrl, mgr, host, sched := newAppSwitcherTestController(t)
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+				SingleClick: "space",
+				Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+			}
+		})
+		host.clearEvents()
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		kevs := host.getKeyEvents()
+		if len(kevs) != 1 || kevs[0].stroke.KeyCode != 49 || !kevs[0].down {
+			t.Fatalf("setup failed: keyEvents = %+v", kevs)
+		}
+		return ctrl, mgr, host, sched
+	}
+
+	assertSpaceReleasedAndFailSafe := func(t *testing.T, host *fakeMacOSHost, label string) {
+		t.Helper()
+		kevs := host.getKeyEvents()
+		if len(kevs) != 2 || kevs[1].stroke.KeyCode != 49 || kevs[1].down {
+			t.Fatalf("%s: expected space key-up, got keyEvents = %+v", label, kevs)
+		}
+		if got := host.getReleaseAllCount(); got < 1 {
+			t.Fatalf("%s: expected ReleaseAllHeldInputs() >= 1, got %d", label, got)
+		}
+	}
+
+	t.Run("BLEDisconnect", func(t *testing.T) {
+		ctrl, mgr, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		dev := newFakeRC003Device("rc-hold-disc", "Xiaomi Bluetooth Remote 2 Pro", "RC003")
+		dev.onWrite = func(svc, ch string, data []byte, withResp bool) {
+			if len(data) > 0 && data[0] == atvv.OpcodeGetCaps {
+				dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x0B, 0x01, 0x00, 0x03, 0x03, 0x00, 0x78})
+			}
+		}
+		mgr.devices[dev.id] = dev
+		ctrl.Connect(dev.id)
+		waitForCondition(t, time.Second, func() bool { return ctrl.Snapshot().Phase == PhaseReady }, "ready")
+
+		host.emitHID()
+		host.clearEvents()
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		dev.simulateDisconnect()
+		waitForCondition(t, time.Second, func() bool { return host.getReleaseAllCount() >= 1 }, "release on BLE disconnect")
+		assertSpaceReleasedAndFailSafe(t, host, "BLEDisconnect")
+	})
+
+	t.Run("UserDisconnect", func(t *testing.T) {
+		ctrl, _, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		ctrl.Disconnect()
+		assertSpaceReleasedAndFailSafe(t, host, "UserDisconnect")
+	})
+
+	t.Run("Close", func(t *testing.T) {
+		ctrl, _, host, _ := setupHeldSpace(t)
+		ctrl.Close()
+		assertSpaceReleasedAndFailSafe(t, host, "Close")
+	})
+
+	t.Run("AdapterOff", func(t *testing.T) {
+		ctrl, mgr, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		mgr.emitStateChange(ble.AdapterPoweredOff)
+		assertSpaceReleasedAndFailSafe(t, host, "AdapterOff")
+	})
+
+	t.Run("CustomMappingDisabled", func(t *testing.T) {
+		ctrl, _, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.CustomMappingEnabled = false
+		})
+		assertSpaceReleasedAndFailSafe(t, host, "CustomMappingDisabled")
+	})
+
+	t.Run("MappingChangedMidHoldReleasesOriginalKey", func(t *testing.T) {
+		ctrl, _, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		// Change ButtonOK from space to return while space is held -> MUST release space (49), NOT return (36)!
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+				SingleClick: "return",
+				Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+			}
+		})
+		assertSpaceReleasedAndFailSafe(t, host, "MappingChangedMidHold")
+	})
+
+	t.Run("RestoreDefaultMappingsAndImportConfig", func(t *testing.T) {
+		ctrl, _, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		ctrl.RestoreDefaultMappings()
+		assertSpaceReleasedAndFailSafe(t, host, "RestoreDefaultMappings")
+
+		// Re-bind and test ImportConfig while held.
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+				SingleClick: "space",
+				Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+			}
+		})
+		host.emitHID()
+		host.clearEvents()
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		if _, err := ctrl.ImportConfig([]byte(`{"language":"en"}`)); err != nil {
+			t.Fatalf("ImportConfig: %v", err)
+		}
+		assertSpaceReleasedAndFailSafe(t, host, "ImportConfig")
+	})
+
+	t.Run("AccessibilityRevoked", func(t *testing.T) {
+		ctrl, _, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		host.setPermissions(macos.PermissionStatus{
+			Bluetooth:       "granted",
+			InputMonitoring: "granted",
+			Accessibility:   "denied",
+		})
+		ctrl.RefreshPermissions()
+		assertSpaceReleasedAndFailSafe(t, host, "AccessibilityRevoked")
+	})
+
+	t.Run("VoiceStreamStart", func(t *testing.T) {
+		ctrl, mgr, host, _ := setupHeldSpace(t)
+		defer ctrl.Close()
+
+		dev := newFakeRC003Device("rc-hold-voice", "Xiaomi Bluetooth Remote 2 Pro", "RC003")
+		dev.onWrite = func(svc, ch string, data []byte, withResp bool) {
+			if len(data) > 0 && data[0] == atvv.OpcodeGetCaps {
+				dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x0B, 0x01, 0x00, 0x03, 0x03, 0x00, 0x78})
+			}
+		}
+		mgr.devices[dev.id] = dev
+		ctrl.Connect(dev.id)
+		waitForCondition(t, time.Second, func() bool { return ctrl.Snapshot().Phase == PhaseReady }, "ready")
+
+		host.emitHID()
+		host.clearEvents()
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		dev.emitNotify(atvv.ServiceATVV, atvv.CharControl, []byte{0x04, 0x01, 0x02, 0x01})
+		waitForCondition(t, time.Second, func() bool { return ctrl.Snapshot().VoiceStreaming }, "voice streaming")
+		assertSpaceReleasedAndFailSafe(t, host, "VoiceStreamStart")
+	})
+
+	t.Run("PermissionDeniedOnHoldStart", func(t *testing.T) {
+		ctrl, _, host, _ := newAppSwitcherTestController(t)
+		defer ctrl.Close()
+
+		ctrl.UpdateSettings(func(s *store.Settings) {
+			s.ButtonMappings[atvv.ButtonOK] = store.ButtonMapping{
+				SingleClick: "space",
+				Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+			}
+		})
+		host.clearEvents()
+		host.mu.Lock()
+		host.sendKeyEventErr = macos.ErrPermissionDenied
+		host.mu.Unlock()
+		host.setPermissions(macos.PermissionStatus{
+			Bluetooth:       "granted",
+			InputMonitoring: "granted",
+			Accessibility:   "denied",
+		})
+
+		host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+		waitForCondition(t, time.Second, func() bool {
+			return ctrl.Snapshot().Permissions.Accessibility == "denied"
+		}, "RefreshPermissions after HoldStart ErrPermissionDenied")
+
+		if snap := ctrl.Snapshot(); snap.Stats.TotalPresses != 0 {
+			t.Fatalf("expected 0 stats when HoldStart denied, got %+v", snap.Stats)
+		}
+	})
 }

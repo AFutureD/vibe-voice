@@ -145,8 +145,6 @@ func (a *App) pageRecordings(c *ui.Context) {
 										}
 										if err := a.ctrl.DeleteRecording(rec.ID); err != nil {
 											c.Toast(err.Error())
-										} else {
-											c.Toast(tr(a.langPeek(), "Deleted recording", "已删除录音"))
 										}
 									})
 								})

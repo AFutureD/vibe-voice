@@ -241,9 +241,12 @@ type Controller struct {
 	// Permission watcher wake signal (buffered 1, non-blocking).
 	permWatchWake chan struct{}
 
-	// HID gesture recognizer & stateful App Switcher session.
-	gestures    *atvv.GestureRecognizer
-	appSwitcher *appSwitcherSession
+	// HID gesture recognizer, held-action tracker & stateful App Switcher session.
+	gestures          *atvv.GestureRecognizer
+	appSwitcher       *appSwitcherSession
+	activeHeldActions map[atvv.RemoteButton]store.ActionPreset
+	activeHeldGen     map[atvv.RemoteButton]uint64
+	nextHeldGen       uint64
 
 	// Snapshot backing state (protected by c.mu).
 	snap          Snapshot
@@ -264,8 +267,10 @@ func NewController(mgr ble.Manager, host macos.Host, st *store.Store, opts ...Op
 		rejectedIDs:   make(map[string]bool),
 		decoder:       atvv.NewIMAADPCMDecoder(false),
 		accumulator:   atvv.NewFrameAccumulator(atvv.DefaultFrameSize),
-		discoveredMap: make(map[string]DiscoveredDevice),
-		permWatchWake: make(chan struct{}, 1),
+		discoveredMap:     make(map[string]DiscoveredDevice),
+		permWatchWake:     make(chan struct{}, 1),
+		activeHeldActions: make(map[atvv.RemoteButton]store.ActionPreset),
+		activeHeldGen:     make(map[atvv.RemoteButton]uint64),
 		waveState: WaveformTelemetry{
 			LevelDB: voiceSilenceDB,
 		},
@@ -428,18 +433,16 @@ func (c *Controller) Close() {
 	if cancel != nil {
 		cancel()
 	}
-	if c.gestures != nil {
-		c.gestures.Reset()
+	if hidMon != nil {
+		_ = hidMon.Close()
 	}
+	c.resetGesturesAndReleaseHeldInputs()
 	c.cancelAppSwitcher()
 	if scanH != nil {
 		_ = scanH.Close()
 	}
 	if devState != nil {
 		devState.closeHandles()
-	}
-	if hidMon != nil {
-		_ = hidMon.Close()
 	}
 	if stateCloser != nil {
 		_ = stateCloser.Close()
@@ -554,6 +557,8 @@ func (c *Controller) Connect(deviceID string) {
 	}
 	if oldDev != nil {
 		oldDev.closeHandles()
+		c.resetGesturesAndReleaseHeldInputs()
+		c.cancelAppSwitcher()
 	}
 	broadcast(snap, subs)
 
@@ -585,6 +590,7 @@ func (c *Controller) Disconnect() {
 	if oldDev != nil {
 		oldDev.closeHandles()
 	}
+	c.resetGesturesAndReleaseHeldInputs()
 	c.cancelAppSwitcher()
 	broadcast(snap, subs)
 }
@@ -623,6 +629,8 @@ func (c *Controller) ReconnectNow() {
 	}
 	if oldDev != nil {
 		oldDev.closeHandles()
+		c.resetGesturesAndReleaseHeldInputs()
+		c.cancelAppSwitcher()
 	}
 	broadcast(snap, subs)
 
@@ -895,6 +903,7 @@ func (c *Controller) refreshPermissions(forceHIDRetry bool) {
 		broadcast(snap, subs)
 	}
 	if !isPermissionGranted(perms.Accessibility) {
+		c.resetGesturesAndReleaseHeldInputs()
 		c.cancelAppSwitcher()
 	}
 
@@ -927,6 +936,7 @@ func (c *Controller) updatePermissionsFromHost() bool {
 		broadcast(snap, subs)
 	}
 	if !isPermissionGranted(perms.Accessibility) {
+		c.resetGesturesAndReleaseHeldInputs()
 		c.cancelAppSwitcher()
 	}
 	c.wakePermissionWatcher()
@@ -1038,13 +1048,15 @@ func (c *Controller) UpdateSettings(fn func(*store.Settings)) {
 	snap, subs := c.prepareBroadcastLocked()
 	c.mu.Unlock()
 
-	c.gestures.UpdateConfig(gCfg)
-	if !updated.CustomMappingEnabled ||
+	mappingResetNeeded := !updated.CustomMappingEnabled ||
 		!maps.Equal(prev.ButtonMappings, updated.ButtonMappings) ||
 		prev.DoubleClickMs != updated.DoubleClickMs ||
-		prev.LongPressMs != updated.LongPressMs {
+		prev.LongPressMs != updated.LongPressMs
+	if mappingResetNeeded {
+		c.resetGesturesAndReleaseHeldInputs()
 		c.cancelAppSwitcher()
 	}
+	c.gestures.UpdateConfig(gCfg)
 	if c.host != nil && updated.OutputVolumePercent != prev.OutputVolumePercent {
 		c.host.SetOutputVolumePercent(updated.OutputVolumePercent)
 	}
@@ -1087,6 +1099,7 @@ func (c *Controller) RestoreDefaultMappings() {
 	snap, subs := c.prepareBroadcastLocked()
 	c.mu.Unlock()
 
+	c.resetGesturesAndReleaseHeldInputs()
 	c.gestures.UpdateConfig(gCfg)
 	c.cancelAppSwitcher()
 	broadcast(snap, subs)
@@ -1134,6 +1147,7 @@ func (c *Controller) ImportConfig(raw []byte) (store.ImportReport, error) {
 	snap, subs := c.prepareBroadcastLocked()
 	c.mu.Unlock()
 
+	c.resetGesturesAndReleaseHeldInputs()
 	c.gestures.UpdateConfig(gCfg)
 	c.cancelAppSwitcher()
 	if c.host != nil {
@@ -1333,6 +1347,7 @@ func (c *Controller) onAdapterStateChange(state ble.AdapterState) {
 		if oldDev != nil {
 			oldDev.closeHandles()
 		}
+		c.resetGesturesAndReleaseHeldInputs()
 		c.cancelAppSwitcher()
 		broadcast(snap, subs)
 		return
@@ -2074,6 +2089,7 @@ func (c *Controller) handleAudioNotification(gen uint64, data []byte) {
 
 func (c *Controller) startVoiceStreaming(sessionID byte, implicit bool) {
 	c.StopRecordingPlayback()
+	c.resetGesturesAndReleaseHeldInputs()
 	c.cancelAppSwitcher()
 
 	c.mu.Lock()
@@ -2496,6 +2512,7 @@ func (c *Controller) onDeviceDisconnected(gen uint64, usedCachedTarget bool) {
 	if wasStreaming {
 		c.stopVoiceStreaming("disconnected")
 	}
+	c.resetGesturesAndReleaseHeldInputs()
 	c.cancelAppSwitcher()
 
 	c.mu.Lock()
@@ -2705,16 +2722,75 @@ func (c *Controller) handleHIDReport(rep macos.HIDReport) {
 	}
 
 	forwarded, forward, resetGestures := c.appSwitcher.handleHID(ordinary, voicePressed, mappings)
-	if resetGestures && c.gestures != nil {
-		c.gestures.Reset()
+	if resetGestures {
+		c.resetGesturesAndReleaseHeldInputs()
 	}
 	if forward {
 		c.gestures.HandleButtons(forwarded)
 	}
 }
 
+func (c *Controller) releaseAllHeldInputs() {
+	c.mu.Lock()
+	clear(c.activeHeldActions)
+	clear(c.activeHeldGen)
+	c.mu.Unlock()
+	if c.host != nil {
+		c.host.ReleaseAllHeldInputs()
+	}
+}
+
+func (c *Controller) resetGesturesAndReleaseHeldInputs() {
+	if c.gestures != nil {
+		c.gestures.Reset()
+	}
+	c.releaseAllHeldInputs()
+}
+
+func (c *Controller) handleHostActionError(presetID string, err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, macos.ErrPermissionDenied) {
+		c.logWarn("hid", fmt.Sprintf("Action %s blocked: Accessibility permission denied (%v)", presetID, err))
+		c.RefreshPermissions()
+		return
+	}
+	c.logWarn("hid", fmt.Sprintf("Action %s failed: %v", presetID, err))
+}
+
+func (c *Controller) releaseHeldPreset(preset store.ActionPreset) {
+	if c.host == nil {
+		return
+	}
+	switch preset.Kind {
+	case store.ActionKeyStroke:
+		if preset.KeyStroke != nil {
+			if err := c.host.SendKeyEvent(*preset.KeyStroke, false); err != nil {
+				c.handleHostActionError(preset.ID, err)
+			}
+		}
+	case store.ActionMouseClick:
+		if err := c.host.SetMouseButtonHeld(false); err != nil {
+			c.handleHostActionError(preset.ID, err)
+		}
+	case store.ActionAppSwitcher:
+		// Keep selecting: user confirms with OK, cancels with Back/Power, or safety timer cancels.
+	}
+}
+
 func (c *Controller) handleGestureEvent(ev atvv.GestureEvent) {
 	if ev.Kind == atvv.GestureHoldEnd {
+		c.mu.Lock()
+		preset, ok := c.activeHeldActions[ev.Button]
+		if ok {
+			delete(c.activeHeldActions, ev.Button)
+			delete(c.activeHeldGen, ev.Button)
+		}
+		c.mu.Unlock()
+		if ok {
+			c.releaseHeldPreset(preset)
+		}
 		return
 	}
 
@@ -2726,14 +2802,111 @@ func (c *Controller) handleGestureEvent(ev atvv.GestureEvent) {
 	mapping := c.snap.Settings.ButtonMappings[ev.Button]
 	c.mu.Unlock()
 
+	if ev.Kind == atvv.GestureHoldStart {
+		presetID := mapping.EffectiveHoldKeepAction()
+		if presetID == "" || presetID == "none" {
+			return
+		}
+		preset, ok := store.FindActionPreset(presetID)
+		if !ok || preset.Kind == store.ActionNone || !preset.SupportsHoldKeep() {
+			return
+		}
+		if preset.Kind == store.ActionKeyStroke && preset.KeyStroke == nil {
+			return
+		}
+
+		c.mu.Lock()
+		if c.closed || !c.snap.Settings.CustomMappingEnabled {
+			c.mu.Unlock()
+			return
+		}
+		prev, hadPrev := c.activeHeldActions[ev.Button]
+		c.nextHeldGen++
+		gen := c.nextHeldGen
+		c.activeHeldActions[ev.Button] = preset
+		c.activeHeldGen[ev.Button] = gen
+		c.mu.Unlock()
+
+		if hadPrev {
+			c.releaseHeldPreset(prev)
+		}
+
+		switch preset.Kind {
+		case store.ActionAppSwitcher:
+			resetGestures, errAction, err := c.appSwitcher.openFromGesture(ev.Button, atvv.GestureHoldStart)
+			if err != nil {
+				c.mu.Lock()
+				if c.activeHeldGen[ev.Button] == gen {
+					delete(c.activeHeldActions, ev.Button)
+					delete(c.activeHeldGen, ev.Button)
+				}
+				c.mu.Unlock()
+				c.onAppSwitcherHostError(errAction, err)
+				return
+			}
+			if resetGestures && c.gestures != nil {
+				c.gestures.Reset()
+			}
+			c.recordButtonPressStat(ev.Button, preset.ID)
+			return
+
+		case store.ActionKeyStroke:
+			if c.host != nil {
+				if err := c.host.SendKeyEvent(*preset.KeyStroke, true); err != nil {
+					c.mu.Lock()
+					if c.activeHeldGen[ev.Button] == gen {
+						delete(c.activeHeldActions, ev.Button)
+						delete(c.activeHeldGen, ev.Button)
+					}
+					c.mu.Unlock()
+					c.handleHostActionError(preset.ID, err)
+					return
+				}
+				c.mu.Lock()
+				stillActive := c.activeHeldGen[ev.Button] == gen
+				c.mu.Unlock()
+				if !stillActive {
+					_ = c.host.SendKeyEvent(*preset.KeyStroke, false)
+					return
+				}
+			}
+			c.recordButtonPressStat(ev.Button, preset.ID)
+			return
+
+		case store.ActionMouseClick:
+			if c.host != nil {
+				if err := c.host.SetMouseButtonHeld(true); err != nil {
+					c.mu.Lock()
+					if c.activeHeldGen[ev.Button] == gen {
+						delete(c.activeHeldActions, ev.Button)
+						delete(c.activeHeldGen, ev.Button)
+					}
+					c.mu.Unlock()
+					c.handleHostActionError(preset.ID, err)
+					return
+				}
+				c.mu.Lock()
+				stillActive := c.activeHeldGen[ev.Button] == gen
+				c.mu.Unlock()
+				if !stillActive {
+					_ = c.host.SetMouseButtonHeld(false)
+					return
+				}
+			}
+			c.recordButtonPressStat(ev.Button, preset.ID)
+			return
+		}
+		return
+	}
+
 	var presetID string
 	switch ev.Kind {
-	case atvv.GestureSingleClick, atvv.GestureHoldStart:
+	case atvv.GestureSingleClick:
 		presetID = mapping.SingleClick
 	case atvv.GestureDoubleClick:
 		presetID = mapping.DoubleClick
-	case atvv.GestureLongPress:
-		presetID = mapping.LongPress
+	case atvv.GestureHoldTrigger:
+		presetID = mapping.Hold.Action
 	}
 
 	if presetID == "" || presetID == "none" {
@@ -2758,12 +2931,7 @@ func (c *Controller) handleGestureEvent(ev atvv.GestureEvent) {
 	}
 
 	if err := c.executeAction(preset); err != nil {
-		if errors.Is(err, macos.ErrPermissionDenied) {
-			c.logWarn("hid", fmt.Sprintf("Action %s blocked: Accessibility permission denied (%v)", preset.ID, err))
-			c.RefreshPermissions()
-		} else {
-			c.logWarn("hid", fmt.Sprintf("Action %s failed: %v", preset.ID, err))
-		}
+		c.handleHostActionError(preset.ID, err)
 		return
 	}
 
@@ -2807,19 +2975,23 @@ func (c *Controller) buildGestureConfigLocked() atvv.GestureConfig {
 		DoubleClickDelay: time.Duration(s.DoubleClickMs) * time.Millisecond,
 		LongPressDelay:   time.Duration(s.LongPressMs) * time.Millisecond,
 		RepeatInterval:   100 * time.Millisecond,
-		HoldModeFor: func(b atvv.RemoteButton) atvv.HoldMode {
-			if m, ok := mappings[b]; ok && atvv.IsValidHoldMode(m.HoldMode) {
-				return m.HoldMode
+		HoldKindFor: func(b atvv.RemoteButton) atvv.HoldKind {
+			if m, ok := mappings[b]; ok && atvv.IsValidHoldKind(m.Hold.Kind) {
+				return m.Hold.Kind
 			}
-			return atvv.HoldOnce
+			return atvv.HoldNone
+		},
+		HoldRepeatFor: func(b atvv.RemoteButton) bool {
+			m, ok := mappings[b]
+			return ok && m.Hold.Kind == atvv.HoldTrigger && m.Hold.Repeat
+		},
+		HoldKeepImmediateFor: func(b atvv.RemoteButton) bool {
+			m, ok := mappings[b]
+			return ok && m.IsImmediateHoldKeep()
 		},
 		HasDoubleClick: func(b atvv.RemoteButton) bool {
 			m, ok := mappings[b]
 			return ok && m.DoubleClick != "" && m.DoubleClick != "none"
-		},
-		HasLongPress: func(b atvv.RemoteButton) bool {
-			m, ok := mappings[b]
-			return ok && m.LongPress != "" && m.LongPress != "none"
 		},
 	}
 }

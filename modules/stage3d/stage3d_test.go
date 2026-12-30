@@ -216,3 +216,61 @@ func TestStageLifecycleRenderAndHitTest(t *testing.T) {
 		t.Fatalf("HitTest after Close: got %+v, want empty", closedHit)
 	}
 }
+
+func TestDirectionalAndRockerHighlightRenders(t *testing.T) {
+	st, err := stage3d.NewStage()
+	if errors.Is(err, errors.ErrUnsupported) && runtime.GOOS != "darwin" {
+		t.Skipf("stage3d unsupported on %s", runtime.GOOS)
+	}
+	if err != nil {
+		t.Fatalf("NewStage() failed: %v", err)
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("Close() failed: %v", err)
+		}
+	}()
+
+	tex := native.NewTexture()
+	if err := st.Attach(tex); err != nil {
+		t.Fatalf("Attach() failed: %v", err)
+	}
+
+	frontCam := stage3d.CameraState{Zoom: 1.0, DarkMode: false}
+	cases := []struct {
+		name    string
+		buttons []stage3d.ButtonVisual
+	}{
+		{"vol_up", []stage3d.ButtonVisual{{Name: "vol_up", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"vol_down", []stage3d.ButtonVisual{{Name: "vol_down", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"vol_both", []stage3d.ButtonVisual{
+			{Name: "vol_up", Pressed: 0.6, Glow: 0.92, GlowHexRGB: 0xFF6900},
+			{Name: "vol_down", Pressed: 0.6, Glow: 0.92, GlowHexRGB: 0xFF6900},
+		}},
+		{"up", []stage3d.ButtonVisual{{Name: "up", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"down", []stage3d.ButtonVisual{{Name: "down", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"left", []stage3d.ButtonVisual{{Name: "left", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"right", []stage3d.ButtonVisual{{Name: "right", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"up_right_overlap", []stage3d.ButtonVisual{
+			{Name: "up", Pressed: 0.5, Glow: 0.6, GlowHexRGB: 0xFF6900},
+			{Name: "right", Pressed: 0.8, Glow: 0.92, GlowHexRGB: 0xFF6900},
+		}},
+		{"ok", []stage3d.ButtonVisual{{Name: "ok", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"power", []stage3d.ButtonVisual{{Name: "power", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"voice", []stage3d.ButtonVisual{{Name: "voice", Pressed: 0.85, Glow: 0.90, GlowHexRGB: 0xFF3B30}}},
+		{"tv", []stage3d.ButtonVisual{{Name: "tv", Pressed: 1.0, Glow: 0.92, GlowHexRGB: 0xFF6900}}},
+		{"resting", nil},
+	}
+
+	for _, tc := range cases {
+		if err := st.Render(stage3d.RenderParams{
+			WidthPx:  320,
+			HeightPx: 480,
+			Camera:   frontCam,
+			Buttons:  tc.buttons,
+		}); err != nil {
+			t.Fatalf("Render(%s) failed: %v", tc.name, err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+}

@@ -152,10 +152,11 @@ func TestAppSwitcherShortTapInstantQuickSwitch(t *testing.T) {
 		t.Fatalf("unexpected stats after short tap: %+v", snap.Stats)
 	}
 
-	// Fast-entry must work regardless of HoldMode (e.g. HoldLongHold).
+	// Explicit HoldTrigger on TV bypasses fast-entry so short tap quick-switches and hold executes Hold.Action!
 	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.LongPressMs = 450
 		m := s.ButtonMappings[atvv.ButtonTV]
-		m.HoldMode = atvv.HoldLongHold
+		m.Hold = store.HoldConfig{Kind: atvv.HoldTrigger, Action: "lock_screen"}
 		s.ButtonMappings[atvv.ButtonTV] = m
 	})
 	host.clearEvents()
@@ -163,7 +164,24 @@ func TestAppSwitcherShortTapInstantQuickSwitch(t *testing.T) {
 	sched.Advance(80 * time.Millisecond)
 	host.emitHID()
 	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open", "confirm"}) {
-		t.Fatalf("short tap with HoldLongHold: actions = %v, want [open confirm]", got)
+		t.Fatalf("short tap with explicit HoldTrigger: actions = %v, want [open confirm]", got)
+	}
+
+	host.clearEvents()
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonTV))
+	sched.Advance(450 * time.Millisecond)
+	host.emitHID()
+	if got := host.getAppSwitcherActions(); len(got) != 0 {
+		t.Fatalf("hold >= LongPressMs with HoldTrigger(lock_screen) must not open switcher, got %v", got)
+	}
+	foundLock := false
+	for _, ev := range host.getEvents() {
+		if ev.kind == "key_stroke" && ev.n == 12 {
+			foundLock = true
+		}
+	}
+	if !foundLock {
+		t.Fatalf("expected HoldTrigger(lock_screen) to emit keyCode 12, got %+v", host.getEvents())
 	}
 }
 
@@ -659,7 +677,7 @@ func TestAppSwitcherGestureEntryFallback(t *testing.T) {
 	ctrl, _, host, sched := newAppSwitcherTestController(t)
 	defer ctrl.Close()
 
-	// Map app_switcher to DoubleClick on ButtonMenu and LongPress on ButtonHome.
+	// Map app_switcher to DoubleClick on ButtonMenu and HoldTrigger on ButtonHome.
 	ctrl.UpdateSettings(func(s *store.Settings) {
 		s.DoubleClickMs = 200
 		s.LongPressMs = 500
@@ -668,7 +686,7 @@ func TestAppSwitcherGestureEntryFallback(t *testing.T) {
 		s.ButtonMappings[atvv.ButtonMenu] = mMenu
 
 		mHome := s.ButtonMappings[atvv.ButtonHome]
-		mHome.LongPress = "app_switcher"
+		mHome.Hold = store.HoldConfig{Kind: atvv.HoldTrigger, Action: "app_switcher"}
 		s.ButtonMappings[atvv.ButtonHome] = mHome
 	})
 
@@ -744,6 +762,55 @@ func TestAppSwitcherGestureEntryFallback(t *testing.T) {
 	sched.Advance(200 * time.Millisecond)
 	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open", "confirm"}) {
 		t.Fatalf("after DoubleClickDelay expires: actions = %v, want [open confirm]", got)
+	}
+
+	// 4. HoldKeep with app_switcher (immediate on Press -> enters selecting directly and stays open on Release).
+	host.clearEvents()
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.ButtonMappings[atvv.ButtonHome] = store.ButtonMapping{
+			SingleClick: "app_switcher",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep},
+		}
+	})
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonHome))
+	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open"}) {
+		t.Fatalf("immediate HoldKeep(app_switcher) Press: actions = %v, want [open]", got)
+	}
+	sched.Advance(60 * time.Millisecond)
+	host.emitHID()
+	sched.Advance(2 * time.Second)
+	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open"}) {
+		t.Fatalf("immediate HoldKeep(app_switcher) Release must keep selecting, got %v", got)
+	}
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonOK))
+	host.emitHID()
+	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open", "confirm"}) {
+		t.Fatalf("OK confirm after HoldKeep(app_switcher): actions = %v, want [open confirm]", got)
+	}
+
+	// 5. Delayed HoldKeep with app_switcher (SingleClick=show_desktop, Hold={Kind: HoldKeep, Action: app_switcher}).
+	host.clearEvents()
+	ctrl.UpdateSettings(func(s *store.Settings) {
+		s.LongPressMs = 500
+		s.ButtonMappings[atvv.ButtonHome] = store.ButtonMapping{
+			SingleClick: "show_desktop",
+			Hold:        store.HoldConfig{Kind: atvv.HoldKeep, Action: "app_switcher"},
+		}
+	})
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonHome))
+	sched.Advance(500 * time.Millisecond)
+	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open"}) {
+		t.Fatalf("delayed HoldKeep(app_switcher) at 500ms: actions = %v, want [open]", got)
+	}
+	host.emitHID()
+	sched.Advance(2 * time.Second)
+	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open"}) {
+		t.Fatalf("delayed HoldKeep(app_switcher) Release must keep selecting, got %v", got)
+	}
+	host.emitHID(atvv.ButtonUsage(atvv.ButtonBack))
+	host.emitHID()
+	if got := host.getAppSwitcherActions(); !reflect.DeepEqual(got, []string{"open", "cancel"}) {
+		t.Fatalf("Back cancel after delayed HoldKeep(app_switcher): actions = %v, want [open cancel]", got)
 	}
 }
 

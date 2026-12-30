@@ -75,11 +75,14 @@ type Host interface {
 	ApplyVoiceKeyMapping(vendorID, productID int, voiceKeyMode string, simulateFnTap, customMappingEnabled bool) (int, error)
 	ClearVoiceKeyMapping(vendorID, productID int) error
 	SendKeyStroke(stroke KeyStroke) error
+	SendKeyEvent(stroke KeyStroke, down bool) error
 	AppSwitcherAction(action string) error
 	SendVoiceKey(mode string, down bool) error
 	SendMediaKey(kind string) error
 	MoveMouse(dx, dy int) error
 	ClickMouse() error
+	SetMouseButtonHeld(down bool) error
+	ReleaseAllHeldInputs()
 	ScrollWheel(dy int) error
 	CheckPermissions() PermissionStatus
 	OpenSystemSettings(pane string) error

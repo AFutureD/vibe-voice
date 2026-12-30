@@ -34,10 +34,6 @@ func (a *App) pageVoice(c *ui.Context) {
 					"按住说话",
 					"Hold · Release",
 					"按住说 · 松手停",
-					"Kernel Fn",
-					"内核直通",
-					"Vokie · macOS Dictation",
-					"Vokie · 系统听写 · 豆包",
 				)
 				a.voiceTriggerModeCard(
 					true,
@@ -46,10 +42,6 @@ func (a *App) pageVoice(c *ui.Context) {
 					"单击切换",
 					"Tap On · Tap Off",
 					"按一下开 · 再按一下关",
-					"150ms Pre-roll",
-					"150ms 预录",
-					"Typeless",
-					"Typeless",
 				)
 			})
 		})
@@ -129,8 +121,6 @@ func (a *App) voiceTriggerModeCard(
 	icon *ui.SVG,
 	titleEN, titleZH string,
 	actionSpecEN, actionSpecZH string,
-	techSpecEN, techSpecZH string,
-	appsEN, appsZH string,
 ) {
 	active := func() bool {
 		return a.snap.Get().Settings.SimulateFnTap == simulateFnTap
@@ -140,7 +130,7 @@ func (a *App) voiceTriggerModeCard(
 		Style(
 			stCard,
 			s.Height(s.Fill),
-			s.Padding(15, 16),
+			s.Padding(13, 15),
 			s.Align(s.Start),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -160,7 +150,7 @@ func (a *App) voiceTriggerModeCard(
 			})
 		}).
 		Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(10), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8), s.Align(s.Start)).Children(func() {
 				// Row 1: Icon + Bold title + radio indicator
 				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -213,7 +203,7 @@ func (a *App) voiceTriggerModeCard(
 					})
 				})
 
-				// Row 2: Crisp visual pill micro-specs
+				// Row 2: Single crisp primary behavior pill
 				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 					ui.Text(a.t(actionSpecEN, actionSpecZH)).Style(
 						stPillBase,
@@ -230,15 +220,7 @@ func (a *App) voiceTriggerModeCard(
 							return s.Palette.Text
 						}),
 					)
-					ui.Text(a.t(techSpecEN, techSpecZH)).Style(stPillMuted)
 				})
-
-				// Row 3: Quiet muted app examples
-				ui.Text(a.t(appsEN, appsZH)).Style(
-					stSmallMuted,
-					s.Width(s.Fill),
-					s.MinWidth(0),
-				)
 			})
 		})
 }

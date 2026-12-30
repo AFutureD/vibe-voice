@@ -577,37 +577,41 @@ func TestHomeStageZeroButtonsAndStatesWithFakeAndNilStage3D(t *testing.T) {
 			}
 			assertReactiveClean(t, tt)
 
-			// State 3: Simulated Apple Voice Memos Waveform preview on Home -> still ZERO buttons on Home!
-			app.SetPreviewVoiceWaveform(true)
-			tt.Frame()
-			if !tt.HasText("Voice Recording") {
-				t.Fatalf("[%s] expected Voice Recording waveform dock on Home, texts=%q", mode, tt.Texts())
+			// State 3: Real voice-active Home stage -> ZERO bottom waveform card, full 3D stage height preserved,
+			// ZERO buttons on Home, and 3D remote Btn_Voice + Bottom_LED stay highlighted!
+			var idleStageHeightPx int
+			if fs != nil {
+				idleStageHeightPx = fs.lastRender().HeightPx
+			}
+			if err := ctrl.RequestMicOpen(); err != nil {
+				t.Fatalf("[%s] RequestMicOpen: %v", mode, err)
+			}
+			waitForText(t, tt, "Streaming ", 2*time.Second)
+			if tt.HasText("Voice Recording") || tt.HasText("Voice · 60s Limit") || tt.HasText("60s Limit Approaching") {
+				t.Fatalf("[%s] expected no bottom voice waveform dock on Home while voice is active, texts=%q", mode, tt.Texts())
 			}
 			if got := countButtons(); got != 7 {
 				t.Fatalf("[%s] voice-active Home: expected 7 sidebar-only buttons, got %d", mode, got)
 			}
 			if fs != nil {
+				last := fs.lastRender()
+				if last.HeightPx != idleStageHeightPx {
+					t.Fatalf("expected 3D stage to keep full height while voice active: idle=%d active=%d", idleStageHeightPx, last.HeightPx)
+				}
 				foundVoice := false
-				for _, b := range fs.lastRender().Buttons {
+				for _, b := range last.Buttons {
 					if b.Name == "voice" && b.Pressed > 0.5 && b.Glow > 0.3 {
 						foundVoice = true
 					}
 				}
 				if !foundVoice {
-					t.Fatalf("expected Btn_Voice glow+depress on 3D stage while voice waveform active, got %+v", fs.lastRender().Buttons)
+					t.Fatalf("expected Btn_Voice glow+depress on 3D stage while voice active, got %+v", last.Buttons)
 				}
 			}
-			app.SetPreviewVoiceWaveform(false)
-			tt.Frame()
-
-			// State 4: Preview Unpaired Guide toggle in Settings works cleanly & switches Home back to pairing guidance.
-			app.SetPreviewUnpaired(true)
-			tt.Frame()
-			if !tt.HasText("Hold Home + Menu for 3s to pair") {
-				t.Fatalf("[%s] expected unpaired preview guidance on Home, texts=%q", mode, tt.Texts())
+			if err := ctrl.RequestMicClose(); err != nil {
+				t.Fatalf("[%s] RequestMicClose: %v", mode, err)
 			}
-			app.SetPreviewUnpaired(false)
-			tt.Frame()
+			waitForText(t, tt, "Idle", 2*time.Second)
 
 			assertReactiveClean(t, tt)
 		})

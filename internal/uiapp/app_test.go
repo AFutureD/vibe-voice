@@ -351,7 +351,10 @@ func (h *fakeHost) SendKeyStroke(stroke macos.KeyStroke) error {
 	return nil
 }
 
-func (h *fakeHost) AppSwitcherAction(action string) error     { return nil }
+func (h *fakeHost) SendKeyEvent(stroke macos.KeyStroke, down bool) error { return nil }
+func (h *fakeHost) SetMouseButtonHeld(down bool) error                   { return nil }
+func (h *fakeHost) ReleaseAllHeldInputs()                                {}
+func (h *fakeHost) AppSwitcherAction(action string) error                { return nil }
 func (h *fakeHost) SendVoiceKey(mode string, down bool) error { return nil }
 func (h *fakeHost) SendMediaKey(kind string) error            { return nil }
 func (h *fakeHost) MoveMouse(dx, dy int) error                { return nil }
@@ -497,16 +500,19 @@ func TestInitialRenderAndAllSixPages(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 
-	// Navigate to Page 2: Button Mapping
+	// Navigate to Page 2: Button Mapping (clean header — enable/timing/reset relocated to Settings & Logs)
 	if err := tt.Click("Button Mapping"); err != nil {
 		t.Fatalf("click Button Mapping: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Enable Custom Mapping") || !tt.HasText("Restore Defaults") || !tt.HasText("Dictation") {
-		t.Fatalf("expected Button Mapping controls and structured Voice row, got %q", tt.Texts())
+	if !tt.HasText("Voice") || !tt.HasText("TOP") || !tt.HasText("D-PAD") || !tt.HasText("CONTROLS") {
+		t.Fatalf("expected Button Mapping hardware zones and structured Voice row, got %q", tt.Texts())
 	}
-	if !tt.HasText("TOP") || !tt.HasText("D-PAD") || !tt.HasText("CONTROLS") {
-		t.Fatalf("expected 3 hardware zone headers (TOP / D-PAD / CONTROLS), got %q", tt.Texts())
+	if tt.HasText("Dictation") || tt.HasText("语音听写") {
+		t.Fatalf("expected Dictation pill removed from Voice row on Button Mapping, got %q", tt.Texts())
+	}
+	if tt.HasText("Enable Custom Mapping") || tt.HasText("Restore Defaults") || tt.HasText("300/550ms") {
+		t.Fatalf("expected mapping enable/timing/reset controls relocated out of Button Mapping header, got %q", tt.Texts())
 	}
 	if tt.HasText("Disabled") || tt.HasText("Click to locate") || tt.HasText("Configure each Xiaomi") || tt.HasText("Dedicated voice streaming") {
 		t.Fatalf("expected zero dead Disabled cells or commentary prose on Button Mapping, got %q", tt.Texts())
@@ -558,13 +564,13 @@ func TestInitialRenderAndAllSixPages(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 
-	// Navigate to Page 6: Settings & Logs
+	// Navigate to Page 6: Settings & Logs (also owns relocated Button Mapping controls)
 	if err := tt.Click("Settings & Logs"); err != nil {
 		t.Fatalf("click Settings & Logs: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Permissions") || !tt.HasText("Configuration Backup") || !tt.HasText("Hardware & Audio Diagnostics") || !tt.HasText("Runtime Logs") {
-		t.Fatalf("expected streamlined Settings & Logs sections including Diagnostics, got %q", tt.Texts())
+	if !tt.HasText("Permissions") || !tt.HasText("Configuration Backup") || !tt.HasText("Hardware & Audio Diagnostics") || !tt.HasText("Custom Mapping") || !tt.HasText("Double-Click & Long-Press") || !tt.HasText("Restore Defaults") || !tt.HasText("Runtime Logs") {
+		t.Fatalf("expected streamlined Settings & Logs sections including Diagnostics and Button Mapping, got %q", tt.Texts())
 	}
 	if !tt.HasText("Credits") || !tt.HasText("Kubai Icons") || !tt.HasText("mygo.run") || !tt.HasText("HD838A/remote-mic-app") {
 		t.Fatalf("expected Credits footer with Kubai Icons, mygo.run, and HD838A/remote-mic-app, got %q", tt.Texts())
@@ -715,10 +721,13 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 		t.Fatalf("click Hardware & Audio Diagnostics: %v", err)
 	}
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 420)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 180)
 	tt.Frame()
-	if !tt.HasText("ATVV Audio Codec") || !tt.HasText("Play 440 Hz Test Tone") || !tt.HasText("Samples:") {
-		t.Fatalf("expected expanded diagnostics controls on Tab 6, texts=%q", tt.Texts())
+	if !tt.HasText("ATVV Audio Codec") || !tt.HasText("Last Stop Reason") || !tt.HasText("Engine:") || !tt.HasText("Samples:") || !tt.HasText("Clipped:") || !tt.HasText("Hold to Talk") || !tt.HasText("Open Mic") || !tt.HasText("Play 440 Hz Test Tone") {
+		t.Fatalf("expected expanded real hardware/audio diagnostics controls on Tab 6, texts=%q", tt.Texts())
+	}
+	if tt.HasText("Preview Unpaired Guide") || tt.HasText("Simulate Voice Waveform") || tt.HasText("预览未配对引导") || tt.HasText("模拟语音波形") {
+		t.Fatalf("expected dev-preview toggles removed from Hardware & Audio Diagnostics, texts=%q", tt.Texts())
 	}
 
 	// Start voice streaming via Open Mic button on Tab 6.
@@ -726,27 +735,49 @@ func TestScanConnectVoiceStreamingAndTimeoutWarnings(t *testing.T) {
 		t.Fatalf("click Open Mic: %v", err)
 	}
 	waitForText(t, tt, "Close Mic", 2*time.Second)
-	waitForText(t, tt, "Recording", 2*time.Second)
-
-	// Switch back to Tab 1 (Home) while streaming -> Apple Voice Memos waveform dock appears cleanly!
-	tt.Key(ui.Cmd, ui.Key1)
-	tt.Frame()
-	if !tt.HasText("Voice Recording") {
-		t.Fatalf("expected Apple Voice Memos waveform dock visible on Home while streaming, texts=%q", tt.Texts())
+	waitForText(t, tt, "Streaming ", 2*time.Second)
+	if tt.HasExactText("Recording") || tt.HasExactText("Approaching 60s Limit") || tt.HasExactText("Limit Reached Soon") {
+		t.Fatalf("expected no duplicate voice waveform monitor inside Hardware & Audio Diagnostics, texts=%q", tt.Texts())
 	}
 
-	// Advance fake clock to 54s -> 53s warning state appears on Home waveform dock.
-	advanceClock(54 * time.Second)
-	waitForText(t, tt, "Voice · 60s Limit", 2*time.Second)
+	// Verify Voice Input -> Voice Test (Tab 3) owns the live waveform monitor ("Recording" while streaming).
+	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
+	if !tt.HasText("Voice Test") || !tt.HasExactText("Recording") {
+		t.Fatalf("expected Voice Test section with live Recording waveform monitor on Voice Input page, texts=%q", tt.Texts())
+	}
 
-	// Advance fake clock +4s (58s total) -> 57s critical warning appears on Home waveform dock.
+	// Switch back to Tab 1 (Home) while streaming -> Home stays waveform-free (pure 3D remote + sidebar Voice Channel)!
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if tt.HasText("Voice Recording") || tt.HasText("Voice · 60s Limit") || tt.HasText("60s Limit Approaching") {
+		t.Fatalf("expected no bottom voice waveform card on Home while streaming, texts=%q", tt.Texts())
+	}
+	waitForText(t, tt, "Streaming ", 2*time.Second)
+
+	// Advance fake clock to 54s -> 53s warning state updates in sidebar Voice Channel without adding any Home waveform card.
+	advanceClock(54 * time.Second)
+	waitForText(t, tt, "• 60s", 2*time.Second)
+	if tt.HasText("Voice Recording") || tt.HasText("Voice · 60s Limit") {
+		t.Fatalf("expected no bottom waveform card on Home at 54s warning, texts=%q", tt.Texts())
+	}
+
+	// Advance fake clock +4s (58s total) -> 57s critical warning updates in sidebar Voice Channel without adding any Home waveform card.
 	advanceClock(4 * time.Second)
-	waitForText(t, tt, "60s Limit Approaching", 2*time.Second)
+	waitForText(t, tt, "• Limit!", 2*time.Second)
+	if tt.HasText("Voice Recording") || tt.HasText("60s Limit Approaching") {
+		t.Fatalf("expected no bottom waveform card on Home at 58s critical warning, texts=%q", tt.Texts())
+	}
+
+	// Verify Voice Input page (Tab 3) still renders the Apple Voice Memos waveform monitor intact.
+	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
+	waitForText(t, tt, "Limit Reached Soon", 2*time.Second)
 
 	// Return to Tab 6 (diagnostics still expanded), scroll to Close Mic, and close cleanly.
 	tt.Key(ui.Cmd, ui.Key6)
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 520)
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 400)
 	tt.Frame()
 	if err := tt.Click("Close Mic"); err != nil {
 		t.Fatalf("click Close Mic: %v", err)
@@ -793,20 +824,11 @@ func TestPersistenceVolumeMappingAndLanguageSwitching(t *testing.T) {
 		t.Fatalf("expected 140%% readout in UI, got %q", tt.Texts())
 	}
 
-	// 2. Navigate to Button Mapping, toggle Custom Mapping switch, and assign a preset to OK button.
+	// 2. Navigate to Button Mapping and assign a preset to OK button.
 	if err := tt.Click("Button Mapping"); err != nil {
 		t.Fatalf("click Button Mapping: %v", err)
 	}
 	tt.Frame()
-
-	// Toggle Custom Mapping off via ui.Switch accessibility label.
-	if err := tt.Click("Enable Custom Mapping"); err != nil {
-		t.Fatalf("click Enable Custom Mapping switch: %v", err)
-	}
-	tt.Frame()
-	if st.Settings().CustomMappingEnabled {
-		t.Fatalf("expected CustomMappingEnabled=false after toggling switch")
-	}
 
 	// Assign "Copy" action to OK -> Single Click via the hierarchical cascading menu (Basic Keys -> Copy).
 	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 220)
@@ -823,10 +845,52 @@ func TestPersistenceVolumeMappingAndLanguageSwitching(t *testing.T) {
 		t.Fatalf("expected ButtonOK SingleClick='copy', got %q", got)
 	}
 
-	// 3. Navigate to Settings & Logs, switch language to 简体中文, and verify reactive UI translation!
+	// 3. Navigate to Settings & Logs, toggle Custom Mapping switch, switch language to 简体中文, and verify reactive UI translation!
 	if err := tt.Click("Settings & Logs"); err != nil {
 		t.Fatalf("click Settings & Logs: %v", err)
 	}
+	tt.Frame()
+
+	// Toggle Custom Mapping off, adjust Button Speed, and Restore Defaults via relocated Settings & Logs section.
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 320)
+	tt.Frame()
+	if err := tt.Click("Enable Custom Mapping"); err != nil {
+		t.Fatalf("click Enable Custom Mapping switch in Settings: %v", err)
+	}
+	tt.Frame()
+	if st.Settings().CustomMappingEnabled {
+		t.Fatalf("expected CustomMappingEnabled=false after toggling switch")
+	}
+	if err := tt.Click("Button Speed"); err != nil {
+		t.Fatalf("click Button Speed toggle in Settings: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("300 ms") || !tt.HasText("550 ms") {
+		t.Fatalf("expected expanded Button Speed controls in Settings, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Decrease Double-Click"); err != nil {
+		t.Fatalf("click Decrease Double-Click in Settings: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings().DoubleClickMs; got != 250 {
+		t.Fatalf("expected DoubleClickMs=250 after -50 step in Settings, got %d", got)
+	}
+	if err := tt.Click("Button Speed"); err != nil {
+		t.Fatalf("click Button Speed toggle to collapse in Settings: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("250 ms") {
+		t.Fatalf("expected Button Speed sliders collapsed after toggling off")
+	}
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatalf("click Restore Defaults in Settings: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings().DoubleClickMs; got != 300 {
+		t.Fatalf("expected DoubleClickMs restored to 300 after Restore Defaults, got %d", got)
+	}
+	// Scroll back up to Language chips.
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -320)
 	tt.Frame()
 
 	if err := tt.Click("简体中文"); err != nil {
@@ -1182,24 +1246,11 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	}
 
 	// Bug #3 + #10 + Redesign: Button Mapping at 900x620 ->
-	// top-to-bottom button list, cascading action & hold-mode menus, collapsible Speed panel, zero clipping, Voice key jump.
+	// clean header (controls relocated to Settings), top-to-bottom button list, cascading action & hold-mode menus, zero clipping, Voice key jump.
 	tt.Key(ui.Cmd, ui.Key2)
 	tt.Frame()
-
-	// Verify collapsible Button Speed toggle works cleanly.
-	if err := tt.Click("Button Speed"); err != nil {
-		t.Fatalf("click Button Speed toggle: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Double-Click") || !tt.HasText("Long-Press") {
-		t.Fatalf("expected expanded Button Speed panel, texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Done"); err != nil {
-		t.Fatalf("click Done to collapse Button Speed: %v", err)
-	}
-	tt.Frame()
-	if tt.HasText("Double-Click") {
-		t.Fatalf("expected Button Speed panel collapsed after clicking Done")
+	if tt.HasText("Enable Custom Mapping") || tt.HasText("Restore Defaults") || tt.HasText("300/550ms") {
+		t.Fatalf("expected Button Mapping header free of relocated Settings controls, texts=%q", tt.Texts())
 	}
 
 	// Verify top-to-bottom ordering of right-hand hardware-zone keycap rows (Power above Up above OK).
@@ -1222,17 +1273,17 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 		t.Fatalf("expected Power SingleClick='lock_screen', got %q", got)
 	}
 
-	// Double-Click & Hold Mode pills are hidden on Power by default (HoldOnce & no double-click).
+	// Double-Click & Hold chips are hidden on Power by default (HoldNone & no double-click).
 	if _, ok := tt.Find("Power Double"); ok {
-		t.Fatalf("expected Power Double pill hidden before double-click is configured")
+		t.Fatalf("expected Power Double chip hidden before double-click is configured")
 	}
-	if _, ok := tt.Find("Power Hold Mode"); ok {
-		t.Fatalf("expected Power Hold Mode pill hidden when HoldMode is HoldOnce")
+	if _, ok := tt.Find("Power Hold"); ok {
+		t.Fatalf("expected Power Hold chip hidden when Hold.Kind is HoldNone")
 	}
 
-	// Add a Double-Click action (Basic Keys -> Copy) via the right-edge '+' cascading menu and verify its secondary pill appears!
-	if err := tt.Click("Power More"); err != nil {
-		t.Fatalf("click Power More (+) menu: %v", err)
+	// Add a Double-Click action (Basic Keys -> Copy) via the right-edge '+' cascading menu and verify its chip appears!
+	if err := tt.Click("Power Add"); err != nil {
+		t.Fatalf("click Power Add (+) menu: %v", err)
 	}
 	tt.Frame()
 	if err := tt.ChooseMenuItem("Double-Click", "Basic Keys", "Copy"); err != nil {
@@ -1244,49 +1295,56 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	}
 	pwrDouble, okDouble := tt.Find("Power Double")
 	if !okDouble {
-		t.Fatalf("expected secondary Power Double pill to appear after assigning Double-Click")
+		t.Fatalf("expected Power Double chip to appear after assigning Double-Click")
 	}
-	// Verify Single & Double keycap pills share identical peer height and use crisp Kubai Line SVG icons.
+	// Verify Single & Double keycap chips share identical peer height and use crisp Kubai Line SVG icons.
 	if pwrSinglePeer, okSP := tt.Find("Power Single"); !okSP {
-		t.Fatalf("expected Power Single peer keycap pill")
+		t.Fatalf("expected Power Single peer keycap chip")
 	} else if pwrSinglePeer.H != pwrDouble.H {
-		t.Fatalf("expected Single and Double peer keycap pills to have identical height, single=%+v double=%+v", pwrSinglePeer, pwrDouble)
+		t.Fatalf("expected Single and Double peer keycap chips to have identical height, single=%+v double=%+v", pwrSinglePeer, pwrDouble)
 	}
 	for _, glyph := range []string{"⎋", "↑", "↩", "⌫", "⌘C", "Vol+", "Vol−"} {
 		if tt.HasExactText(glyph) {
 			t.Fatalf("expected Unicode/Menlo keycap glyph %q replaced by crisp Kubai Line SVG icon, texts=%q", glyph, tt.Texts())
 		}
 	}
-	if !tt.HasText("1×") || !tt.HasText("2×") || !tt.HasText("Copy") {
-		t.Fatalf("expected peer Single (1×) and Double (2× Copy) keycaps rendered symmetrically, texts=%q", tt.Texts())
+	if !tt.HasText("Tap") || !tt.HasText("Double") || !tt.HasText("Copy") {
+		t.Fatalf("expected peer Single (Tap) and Double (Double Copy) keycaps rendered symmetrically, texts=%q", tt.Texts())
 	}
 
-	// Configure Hold Mode via the '+' cascading menu (Hold Mode -> Repeat Single) and confirm compact Hold pill appears!
-	if err := tt.Click("Power More"); err != nil {
-		t.Fatalf("click Power More (+) menu for Hold Mode: %v", err)
+	// Configure Hold via the '+' cascading menu (Hold -> Repeat Tap) and confirm equal-tier Hold chip appears & '+' hides!
+	if err := tt.Click("Power Add"); err != nil {
+		t.Fatalf("click Power Add (+) menu for Hold: %v", err)
 	}
 	tt.Frame()
-	if err := tt.ChooseMenuItem("Hold Mode", "Repeat Single"); err != nil {
-		t.Fatalf("choose Hold Mode -> Repeat Single: %v", err)
+	if err := tt.ChooseMenuItem("Hold", "Repeat Tap"); err != nil {
+		t.Fatalf("choose Hold -> Repeat Tap: %v", err)
 	}
 	tt.Frame()
-	if got := st.Settings().ButtonMappings[atvv.ButtonPower].HoldMode; got != atvv.HoldRepeatSingle {
-		t.Fatalf("expected Power HoldMode=repeat_single, got %q", got)
+	if got := st.Settings().ButtonMappings[atvv.ButtonPower].Hold.Kind; got != atvv.HoldRepeatSingle {
+		t.Fatalf("expected Power Hold.Kind=repeat_single, got %q", got)
 	}
-	if _, ok := tt.Find("Power Hold Mode"); !ok {
-		t.Fatalf("expected compact Power Hold Mode pill to appear when HoldMode != HoldOnce")
+	pwrHold, okHold := tt.Find("Power Hold")
+	if !okHold {
+		t.Fatalf("expected Power Hold chip to appear when Hold.Kind != HoldNone")
 	}
-	// Clicking the compact Hold Mode pill directly opens the Hold Mode radio menu too.
-	if err := tt.Click("Power Hold Mode"); err != nil {
-		t.Fatalf("click Power Hold Mode pill directly: %v", err)
+	if pwrHold.H != pwrDouble.H {
+		t.Fatalf("expected Hold chip to share exact same equal-tier height as Double chip, hold=%+v double=%+v", pwrHold, pwrDouble)
+	}
+	if _, ok := tt.Find("Power Add"); ok {
+		t.Fatalf("expected Power Add (+) button hidden once both Double-Click and Hold are configured")
+	}
+	// Clicking the Hold chip directly switches to Hold Key -> Hold Tap Key.
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("click Power Hold chip directly: %v", err)
 	}
 	tt.Frame()
-	if err := tt.ChooseMenuItem("Single Hold"); err != nil {
-		t.Fatalf("choose Single Hold from compact Hold pill menu: %v", err)
+	if err := tt.ChooseMenuItem("Hold Key", "Hold Tap Key"); err != nil {
+		t.Fatalf("choose Hold Key -> Hold Tap Key from Hold chip menu: %v", err)
 	}
 	tt.Frame()
-	if got := st.Settings().ButtonMappings[atvv.ButtonPower].HoldMode; got != atvv.HoldSingleHold {
-		t.Fatalf("expected Power HoldMode=single_hold, got %q", got)
+	if got := st.Settings().ButtonMappings[atvv.ButtonPower].Hold; got.Kind != atvv.HoldKeep || got.Action != "" {
+		t.Fatalf("expected Power Hold={Kind:hold_key, Action:''}, got %+v", got)
 	}
 
 	// Verify zero clipping/overflow at 900x620 for long action label ("Lock Screen").
@@ -1361,7 +1419,7 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 		t.Fatalf("expected Remote OK click to scroll OK Single row into view at 900x620, ok=%v rect=%+v", ok, okRow)
 	}
 
-	// Click the always-visible fixed Voice hotspot ("Remote Voice") -> navigates to Voice Input without needing to scroll back!
+	// Click the always-visible fixed Voice hotspot ("Remote Voice") -> navigates to Voice Input cleanly with ZERO redundant navigation toast!
 	if err := tt.Click("Remote Voice"); err != nil {
 		t.Fatalf("click Remote Voice 3D hotspot: %v", err)
 	}
@@ -1369,24 +1427,26 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	if !tt.HasText("Trigger Mode") || !isNavChecked("Voice Input") {
 		t.Fatalf("expected clicking 3D remote Voice hotspot to navigate to Voice Input, texts=%q", tt.Texts())
 	}
+	if tt.HasText("Opened Voice Input") || tt.HasText("opened Voice Input") || tt.HasText("已跳转至语音输入设置") {
+		t.Fatalf("expected zero redundant navigation toast when jumping to Voice Input, texts=%q", tt.Texts())
+	}
 
-	// Voice Input 2-card Trigger Mode layout at 900x620 and 1060x760 (vertical stack, zero clipping, zero prose).
-	if tt.HasText("Simulate Fn Tap") {
-		t.Fatalf("expected redundant Simulate Fn Tap switch to be removed")
+	// Voice Input 2-card Trigger Mode layout at 900x620 and 1060x760 (vertical stack, zero clipping, zero commentary/app lists).
+	if tt.HasText("Simulate Fn Tap") || tt.HasText("Kernel Fn") || tt.HasText("150ms Pre-roll") || tt.HasText("Vokie") || tt.HasText("Typeless") {
+		t.Fatalf("expected technical pills, app lists, and redundant Simulate Fn Tap switch removed from Voice Input, texts=%q", tt.Texts())
 	}
 	for _, sz := range [][2]float32{{900, 620}, {1060, 760}} {
 		tt.Resize(sz[0], sz[1])
 		tt.Frame()
 		holdTitle, okHT := tt.Find("Hold to Dictate")
 		holdSpec, okHB := tt.Find("Hold · Release")
-		holdApps, okHD := tt.Find("Vokie · macOS Dictation")
 		toggleTitle, okTT := tt.Find("Tap to Toggle")
 		toggleSpec, okTB := tt.Find("Tap On · Tap Off")
-		if !okHT || !okHB || !okHD || !okTT || !okTB {
-			t.Fatalf("missing Trigger Mode card elements at %.0fx%.0f: okHT=%v okHB=%v okHD=%v okTT=%v okTB=%v", sz[0], sz[1], okHT, okHB, okHD, okTT, okTB)
+		if !okHT || !okHB || !okTT || !okTB {
+			t.Fatalf("missing Trigger Mode card elements at %.0fx%.0f: okHT=%v okHB=%v okTT=%v okTB=%v", sz[0], sz[1], okHT, okHB, okTT, okTB)
 		}
-		if holdTitle.Y+holdTitle.H > holdSpec.Y+2 || holdSpec.Y+holdSpec.H > holdApps.Y+2 {
-			t.Fatalf("expected vertical stack inside Hold Mode card at %.0fx%.0f: title=%+v spec=%+v apps=%+v", sz[0], sz[1], holdTitle, holdSpec, holdApps)
+		if holdTitle.Y+holdTitle.H > holdSpec.Y+2 || toggleTitle.Y+toggleTitle.H > toggleSpec.Y+2 {
+			t.Fatalf("expected vertical stack inside Trigger Mode cards at %.0fx%.0f: holdTitle=%+v holdSpec=%+v toggleTitle=%+v toggleSpec=%+v", sz[0], sz[1], holdTitle, holdSpec, toggleTitle, toggleSpec)
 		}
 		if holdTitle.X+holdTitle.W > toggleTitle.X {
 			t.Fatalf("expected 2-column side-by-side Trigger Mode cards at %.0fx%.0f: hold=%+v toggle=%+v", sz[0], sz[1], holdTitle, toggleTitle)
@@ -1432,7 +1492,7 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 	waitForText(t, tt, "Granted", 2*time.Second)
 
 	// Scroll to bottom of Settings to inspect Runtime Diagnostics Log ordering.
-	tt.Scroll(ui.Point{X: 600, Y: 500}, 0, 650)
+	tt.Scroll(ui.Point{X: 600, Y: 500}, 0, 900)
 	tt.Frame()
 	olderLog, okOld := tt.Find("Restored default button mappings")
 	newerLog, okNew := tt.Find("Played 440 Hz test tone")
@@ -1445,7 +1505,7 @@ func TestQAFixesLayoutScrollLocalizationAndUX(t *testing.T) {
 
 	// Bug #9: Chinese localization for Ready, discovery source (scan + cached), and JSON import feedback.
 	// Scroll back to top of Settings, switch to 简体中文, export & import JSON.
-	tt.Scroll(ui.Point{X: 600, Y: 300}, 0, -650)
+	tt.Scroll(ui.Point{X: 600, Y: 300}, 0, -900)
 	tt.Frame()
 	if err := tt.Click("简体中文"); err != nil {
 		t.Fatalf("click 简体中文: %v", err)
@@ -1644,11 +1704,11 @@ func TestVoiceTriggerModeCardsBilingual(t *testing.T) {
 	if !tt.HasText("Hold to Dictate") || !tt.HasText("Tap to Toggle") {
 		t.Fatalf("expected EN trigger mode cards, texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Hold · Release") || !tt.HasText("Kernel Fn") || !tt.HasText("Tap On · Tap Off") || !tt.HasText("150ms Pre-roll") {
-		t.Fatalf("expected EN trigger mode structured pill specs, texts=%q", tt.Texts())
+	if !tt.HasText("Hold · Release") || !tt.HasText("Tap On · Tap Off") {
+		t.Fatalf("expected EN trigger mode primary behavior pills, texts=%q", tt.Texts())
 	}
-	if tt.HasText("Simulate Fn Tap") || tt.HasText("For hold-to-speak tools") {
-		t.Fatalf("expected no prose or redundant Simulate Fn Tap switch")
+	if tt.HasText("Simulate Fn Tap") || tt.HasText("For hold-to-speak tools") || tt.HasText("Kernel Fn") || tt.HasText("150ms Pre-roll") || tt.HasText("Vokie") || tt.HasText("Typeless") {
+		t.Fatalf("expected no commentary, technical pills, app lists, or redundant Simulate Fn Tap switch, texts=%q", tt.Texts())
 	}
 
 	// Toggle EN -> Toggle Mode -> Hold Mode.
@@ -1673,27 +1733,27 @@ func TestVoiceTriggerModeCardsBilingual(t *testing.T) {
 	ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.Language = "zh-Hans" })
 	waitForText(t, tt, "按住说话", 2*time.Second)
 
+	if tt.HasText("内核直通") || tt.HasText("150ms 预录") || tt.HasText("Vokie") || tt.HasText("Typeless") {
+		t.Fatalf("expected ZH technical pills and app lists removed from trigger mode cards, texts=%q", tt.Texts())
+	}
 	for _, sz := range [][2]float32{{900, 620}, {1060, 760}} {
 		tt.Resize(sz[0], sz[1])
 		tt.Frame()
 		holdT, okHT := tt.Find("按住说话")
 		holdB, okHB := tt.Find("按住说 · 松手停")
-		holdK, okHK := tt.Find("内核直通")
-		holdA, okHA := tt.Find("Vokie · 系统听写 · 豆包")
 		toggleT, okTT := tt.Find("单击切换")
 		toggleB, okTB := tt.Find("按一下开 · 再按一下关")
-		toggleP, okTP := tt.Find("150ms 预录")
-		if !okHT || !okHB || !okHK || !okHA || !okTT || !okTB || !okTP {
-			t.Fatalf("missing ZH trigger mode card elements at %.0fx%.0f: okHT=%v okHB=%v okHK=%v okHA=%v okTT=%v okTB=%v okTP=%v", sz[0], sz[1], okHT, okHB, okHK, okHA, okTT, okTB, okTP)
+		if !okHT || !okHB || !okTT || !okTB {
+			t.Fatalf("missing ZH trigger mode card elements at %.0fx%.0f: okHT=%v okHB=%v okTT=%v okTB=%v", sz[0], sz[1], okHT, okHB, okTT, okTB)
 		}
-		if holdT.Y+holdT.H > holdB.Y+2 || toggleT.Y+toggleT.H > toggleB.Y+2 || holdB.Y+holdB.H > holdA.Y+2 {
-			t.Fatalf("expected vertical layout inside ZH cards at %.0fx%.0f: holdT=%+v holdB=%+v holdA=%+v toggleT=%+v toggleB=%+v", sz[0], sz[1], holdT, holdB, holdA, toggleT, toggleB)
+		if holdT.Y+holdT.H > holdB.Y+2 || toggleT.Y+toggleT.H > toggleB.Y+2 {
+			t.Fatalf("expected vertical layout inside ZH cards at %.0fx%.0f: holdT=%+v holdB=%+v toggleT=%+v toggleB=%+v", sz[0], sz[1], holdT, holdB, toggleT, toggleB)
 		}
 		if holdT.X+holdT.W > toggleT.X {
 			t.Fatalf("expected 2-column layout in ZH at %.0fx%.0f: holdT=%+v toggleT=%+v", sz[0], sz[1], holdT, toggleT)
 		}
-		if toggleT.X+toggleT.W > sz[0]-24 || toggleB.X+toggleB.W > sz[0]-24 || toggleP.X+toggleP.W > sz[0]-24 || holdK.X+holdK.W > toggleT.X {
-			t.Fatalf("ZH trigger mode cards overflow %.0fx%.0f viewport: holdK=%+v toggleT=%+v toggleB=%+v toggleP=%+v", sz[0], sz[1], holdK, toggleT, toggleB, toggleP)
+		if toggleT.X+toggleT.W > sz[0]-24 || toggleB.X+toggleB.W > sz[0]-24 {
+			t.Fatalf("ZH trigger mode cards overflow %.0fx%.0f viewport: toggleT=%+v toggleB=%+v", sz[0], sz[1], toggleT, toggleB)
 		}
 	}
 
@@ -2023,8 +2083,8 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 		t.Fatalf("expected brand title tightly below Bottom=32 (44 <= Y < 52), got Y=%.1f", brandRectCompact.Y)
 	}
 
-	// 4. PageMapping: top 20 DIP overlay + empty header space are draggable, AND header controls
-	// sit completely below Y=20 and stay 100% clickable without squeezing the remote pedestal.
+	// 4. PageMapping: top 20 DIP overlay + clean header space are draggable, AND interactive mapping controls
+	// sit completely below Y=20 and stay 100% clickable without squeezing the frameless remote column.
 	if err := tt.Click("Button Mapping"); err != nil {
 		t.Fatalf("click Button Mapping: %v", err)
 	}
@@ -2035,18 +2095,18 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 	if !tt.DragRegionAt(ui.Point{X: 480, Y: 34}) {
 		t.Fatalf("expected PageMapping empty header space to be draggable")
 	}
-	restoreRect, ok := tt.Find("Restore Defaults")
+	pwrSingleRect, ok := tt.Find("Power Single")
 	if !ok {
-		t.Fatalf("expected Restore Defaults button on PageMapping")
+		t.Fatalf("expected Power Single keycap on PageMapping")
 	}
-	if restoreRect.Y < 20 {
-		t.Fatalf("expected Restore Defaults button below 20 DIP top drag overlay, got rect=%+v", restoreRect)
+	if pwrSingleRect.Y < 20 {
+		t.Fatalf("expected Power Single keycap below 20 DIP top drag overlay, got rect=%+v", pwrSingleRect)
 	}
-	if tt.DragRegionAt(ui.Point{X: restoreRect.X + restoreRect.W/2, Y: restoreRect.Y + restoreRect.H/2}) {
-		t.Fatalf("expected Restore Defaults button NOT to be blocked by drag region")
+	if tt.DragRegionAt(ui.Point{X: pwrSingleRect.X + pwrSingleRect.W/2, Y: pwrSingleRect.Y + pwrSingleRect.H/2}) {
+		t.Fatalf("expected Power Single keycap NOT to be blocked by drag region")
 	}
-	if err := tt.Click("Restore Defaults"); err != nil {
-		t.Fatalf("click Restore Defaults on PageMapping: %v", err)
+	if err := tt.Click("Remote OK"); err != nil {
+		t.Fatalf("click Remote OK hotspot on PageMapping: %v", err)
 	}
 	tt.Frame()
 
@@ -2062,6 +2122,281 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 	tt.Frame()
 	if !tt.DragRegionAt(ui.Point{X: 560, Y: 14}) {
 		t.Fatalf("expected Settings & Logs top 28 DIP strip to remain draggable after scrolling")
+	}
+
+	// 6. Toast viewport placement: verify toasts render cleanly at bottom-center of the main content area
+	// (24 DIP above bottom window edge, centered inside [210, 1060], NEVER jammed at Y=0 top-right).
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -300)
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 260)
+	tt.Frame()
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatalf("click Restore Defaults to trigger toast: %v", err)
+	}
+	tt.Frame()
+	var toastRect ui.Rect
+	foundToast := false
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleStatus && acc.Name == "Restored default button mappings" {
+			toastRect = acc.Bounds
+			foundToast = true
+			break
+		}
+	}
+	if !foundToast {
+		t.Fatalf("expected RoleStatus toast for Restore Defaults")
+	}
+	// Bottom-24 DIP check on 760px tall window: toast bottom edge should sit cleanly near 760 - 24 = 736 (definitely Y > 650, never Y=0).
+	if toastRect.Y < 650 || toastRect.Y+toastRect.H > 745 {
+		t.Fatalf("expected toast near bottom of 760px window (~24 DIP bottom margin), got rect=%+v", toastRect)
+	}
+	// Horizontal centering inside main content area [210, 1060] -> expected center = 635 DIP.
+	toastCenterX := toastRect.X + toastRect.W/2
+	if toastCenterX < 625 || toastCenterX > 645 {
+		t.Fatalf("expected toast horizontally centered in main content pane (~635 DIP), got centerX=%.1f rect=%+v", toastCenterX, toastRect)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestButtonMappingThreeModesAndHoldKinds(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	bleMgr := newFakeBLEManager()
+	host := newFakeHost()
+	ctrl := bridge.NewController(bleMgr, host, st, bridge.Options{PermissionPollInterval: -1})
+	ctrl.Start()
+	t.Cleanup(ctrl.Close)
+
+	app := uiapp.New(ctrl, "")
+	tt := ui.NewTester(app.View, 1060, 760)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en-US")
+	tt.Frame()
+
+	if err := tt.Click("Button Mapping"); err != nil {
+		t.Fatalf("click Button Mapping: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Default Up row has SingleClick=arrow_up + Hold=HoldRepeatSingle -> Single & Hold chips visible, '+' visible for Double-Click.
+	upSingle, okUS := tt.Find("Up Single")
+	upHold, okUH := tt.Find("Up Hold")
+	if !okUS || !okUH {
+		t.Fatalf("expected Up Single and Up Hold chips by default, okUS=%v okUH=%v", okUS, okUH)
+	}
+	if upSingle.H != upHold.H {
+		t.Fatalf("expected Single and Hold chips to have identical equal-tier height, single=%+v hold=%+v", upSingle, upHold)
+	}
+	if _, ok := tt.Find("Up Add"); !ok {
+		t.Fatalf("expected Up Add (+) button visible because Double-Click is still unset")
+	}
+
+	// 2. On Power (default SingleClick=esc, DoubleClick="", Hold=HoldNone):
+	//    Add Hold -> Long Press -> System & Media -> Lock Screen.
+	if err := tt.Click("Power Add"); err != nil {
+		t.Fatalf("click Power Add: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Hold", "Long Press", "System & Media", "Lock Screen"); err != nil {
+		t.Fatalf("choose Hold -> Long Press -> System & Media -> Lock Screen: %v", err)
+	}
+	tt.Frame()
+	gotHold := st.Settings().ButtonMappings[atvv.ButtonPower].Hold
+	if gotHold.Kind != atvv.HoldTrigger || gotHold.Action != "lock_screen" || gotHold.Repeat {
+		t.Fatalf("expected HoldTrigger(lock_screen, repeat=false), got %+v", gotHold)
+	}
+	if !tt.HasText("Long") || !tt.HasText("Lock Screen") {
+		t.Fatalf("expected Long | Lock Screen chip rendered, texts=%q", tt.Texts())
+	}
+
+	// 3. Toggle "Repeat While Held" directly from the Hold chip menu.
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("click Power Hold chip to toggle Repeat While Held: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Repeat While Held"); err != nil {
+		t.Fatalf("choose Repeat While Held: %v", err)
+	}
+	tt.Frame()
+	gotHold = st.Settings().ButtonMappings[atvv.ButtonPower].Hold
+	if gotHold.Kind != atvv.HoldTrigger || gotHold.Action != "lock_screen" || !gotHold.Repeat {
+		t.Fatalf("expected HoldTrigger(lock_screen, repeat=true), got %+v", gotHold)
+	}
+
+	// Toggle Repeat While Held back off.
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("click Power Hold chip to disable Repeat While Held: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Repeat While Held"); err != nil {
+		t.Fatalf("choose Repeat While Held (off): %v", err)
+	}
+	tt.Frame()
+	if st.Settings().ButtonMappings[atvv.ButtonPower].Hold.Repeat {
+		t.Fatalf("expected Hold.Repeat=false after toggling off")
+	}
+
+	// 4. Switch Hold to HoldKeep (same key as SingleClick = Escape) via Hold Tap Key.
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("click Power Hold chip for HoldKey same-key: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Hold Key", "Hold Tap Key"); err != nil {
+		t.Fatalf("choose Hold Key -> Hold Tap Key: %v", err)
+	}
+	tt.Frame()
+	gotHold = st.Settings().ButtonMappings[atvv.ButtonPower].Hold
+	if gotHold.Kind != atvv.HoldKeep || gotHold.Action != "" {
+		t.Fatalf("expected HoldKeep same-key (Action=''), got %+v", gotHold)
+	}
+	if !tt.HasText("Hold Key") {
+		t.Fatalf("expected Hold Key chip text, texts=%q", tt.Texts())
+	}
+
+	// 5. Switch Hold to HoldKeep with dedicated key (Space).
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("click Power Hold chip for HoldKey dedicated Space: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Hold Key", "Basic Keys", "Space"); err != nil {
+		t.Fatalf("choose Hold Key -> Basic Keys -> Space: %v", err)
+	}
+	tt.Frame()
+	gotHold = st.Settings().ButtonMappings[atvv.ButtonPower].Hold
+	if gotHold.Kind != atvv.HoldKeep || gotHold.Action != "space" {
+		t.Fatalf("expected HoldKeep dedicated Action='space', got %+v", gotHold)
+	}
+	if !tt.HasText("Space") {
+		t.Fatalf("expected dedicated Hold Key Space label, texts=%q", tt.Texts())
+	}
+
+	// 6. Verify SupportsHoldKeep() filtering: non-holdable actions (e.g. Scroll Up) are excluded from Hold Key submenu,
+	//    and when SingleClick is non-holdable (Scroll Up), Hold Tap Key is disabled while Mouse Click stays selectable.
+	if err := tt.Click("Power Single"); err != nil {
+		t.Fatalf("click Power Single to set Scroll Up: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Navigation & Scroll", "Scroll Up"); err != nil {
+		t.Fatalf("choose Navigation & Scroll -> Scroll Up: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("click Power Hold chip with non-holdable SingleClick: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Hold Key", "Navigation & Scroll", "Scroll Up"); err == nil {
+		t.Fatalf("expected non-holdable Scroll Up to be filtered out of Hold Key submenu")
+	}
+	// Hold Tap Key is disabled when SingleClick is non-holdable (Scroll Up).
+	if err := tt.ChooseMenuItem("Hold Key", "Hold Tap Key"); err == nil {
+		t.Fatalf("expected Hold Tap Key disabled when SingleClick (Scroll Up) does not support HoldKeep")
+	}
+	// Close and re-open menu cleanly to pick Mouse -> Mouse Left Click (which supports HoldKeep).
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if err := tt.Click("Power Hold"); err != nil {
+		t.Fatalf("re-open Power Hold chip: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Hold Key", "Mouse", "Mouse Left Click"); err != nil {
+		t.Fatalf("choose Hold Key -> Mouse -> Mouse Left Click: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings().ButtonMappings[atvv.ButtonPower].Hold; got.Kind != atvv.HoldKeep || got.Action != "mouse_click" {
+		t.Fatalf("expected HoldKeep(mouse_click), got %+v", got)
+	}
+
+	// 7. Add Double-Click on Power -> now all 3 chips exist and '+' disappears!
+	if err := tt.Click("Power Add"); err != nil {
+		t.Fatalf("click Power Add to set Double-Click: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Double-Click", "Basic Keys", "Copy"); err != nil {
+		t.Fatalf("choose Double-Click -> Basic Keys -> Copy: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Power Add"); ok {
+		t.Fatalf("expected Power Add (+) hidden when both Double-Click and Hold are set")
+	}
+
+	// 8. Switch language to Simplified Chinese and verify all 3 slots, zero legacy jargon, and clean removal flows!
+	ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.Language = "zh-Hans" })
+	waitForText(t, tt, "按住保持", 2*time.Second)
+	for _, legacy := range []string{"单按按住", "单击按住", "长按按住", "连发单击", "连发长按"} {
+		if tt.HasText(legacy) {
+			t.Fatalf("expected legacy hold jargon %q removed from UI, texts=%q", legacy, tt.Texts())
+		}
+	}
+	if !tt.HasText("单击") || !tt.HasText("双击") || !tt.HasText("按住保持") {
+		t.Fatalf("expected ZH 3-slot prefixes (单击 / 双击 / 按住保持), texts=%q", tt.Texts())
+	}
+
+	// Remove Hold via Hold chip menu ("移除长按") -> Hold chip disappears and '+' reappears.
+	if err := tt.Click("电源键 长按"); err != nil {
+		t.Fatalf("click 电源键 长按: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("移除长按"); err != nil {
+		t.Fatalf("choose 移除长按: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings().ButtonMappings[atvv.ButtonPower].Hold.Kind; got != atvv.HoldNone {
+		t.Fatalf("expected Hold.Kind=none after 移除长按, got %q", got)
+	}
+	if _, ok := tt.Find("电源键 长按"); ok {
+		t.Fatalf("expected 电源键 长按 chip hidden after 移除长按")
+	}
+	if _, ok := tt.Find("电源键 添加"); !ok {
+		t.Fatalf("expected 电源键 添加 (+) button to reappear after removing Hold")
+	}
+
+	// Re-add Hold via '+' menu using the Chinese "长按" submenu, then remove it again.
+	if err := tt.Click("电源键 添加"); err != nil {
+		t.Fatalf("click 电源键 添加: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("长按", "按住连发"); err != nil {
+		t.Fatalf("choose 长按 -> 按住连发: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings().ButtonMappings[atvv.ButtonPower].Hold.Kind; got != atvv.HoldRepeatSingle {
+		t.Fatalf("expected Hold.Kind=repeat_single after 长按 -> 按住连发, got %q", got)
+	}
+	if err := tt.Click("电源键 长按"); err != nil {
+		t.Fatalf("click 电源键 长按 to remove again: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("移除长按"); err != nil {
+		t.Fatalf("choose 移除长按 again: %v", err)
+	}
+	tt.Frame()
+
+	// Remove Double-Click via Double chip menu ("移除双击") -> Double chip disappears.
+	if err := tt.Click("电源键 双击"); err != nil {
+		t.Fatalf("click 电源键 双击: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("移除双击"); err != nil {
+		t.Fatalf("choose 移除双击: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings().ButtonMappings[atvv.ButtonPower].DoubleClick; got != "" {
+		t.Fatalf("expected DoubleClick='' after 移除双击, got %q", got)
+	}
+	if _, ok := tt.Find("电源键 双击"); ok {
+		t.Fatalf("expected 电源键 双击 chip hidden after 移除双击")
+	}
+
+	// Verify 900x620 layout has zero overflow in ZH too.
+	tt.Resize(900, 620)
+	tt.Frame()
+	if upHoldZH, ok := tt.Find("方向上 长按"); !ok {
+		t.Fatalf("expected 方向上 长按 chip at 900x620")
+	} else if upHoldZH.X+upHoldZH.W > 900-12 {
+		t.Fatalf("expected 方向上 长按 chip not to overflow 900px viewport: %+v", upHoldZH)
 	}
 
 	assertReactiveClean(t, tt)

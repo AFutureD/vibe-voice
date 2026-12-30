@@ -51,61 +51,7 @@ var (
 	)
 )
 
-// simulatedWaveformTelemetry generates a realistic speech-like Apple Voice Memos
-// waveform stream when the diagnostic preview toggle is enabled.
-func simulatedWaveformTelemetry(now, startedAt time.Time) bridge.WaveformTelemetry {
-	if startedAt.IsZero() {
-		startedAt = now
-	}
-	elapsed := now.Sub(startedAt).Seconds()
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	// Wrap preview smoothly every 59s so it never stalls if left on during QA.
-	elapsed = math.Mod(elapsed, 59.0)
-	seq := uint64(elapsed*waveBarsPerSec) + 1
-	count := int(min(seq, uint64(bridge.WaveformBars)))
-
-	var wt bridge.WaveformTelemetry
-	wt.Streaming = true
-	wt.StartedAt = now.Add(-time.Duration(elapsed * float64(time.Second)))
-	wt.LastBarAt = now
-	wt.DurationSec = elapsed
-	wt.Seq = seq
-	wt.BarCount = count
-	if elapsed >= 57.0 {
-		wt.Warning = "critical"
-	} else if elapsed >= 53.0 {
-		wt.Warning = "warning"
-	}
-
-	// Synthesize natural vocal phrase cadence (syllables + micro-pauses).
-	for age := 0; age < count; age++ {
-		barSeq := int64(seq) - int64(age)
-		t := float64(barSeq) / waveBarsPerSec
-		// Phrase envelope (1.6s cadence with brief pauses).
-		phrase := 0.5 + 0.5*math.Sin(t*2.1)
-		if phrase < 0.22 {
-			wt.Bars[bridge.WaveformBars-1-age] = 0.02
-			continue
-		}
-		syllable := 0.5 + 0.5*math.Sin(t*14.5+math.Sin(t*3.7)*1.8)
-		harmonic := 0.5 + 0.5*math.Cos(t*23.0)
-		amp := (0.18 + 0.62*syllable + 0.20*harmonic) * ((phrase - 0.22) / 0.78)
-		amp = clampFloat64(amp, 0.03, 0.96)
-		wt.Bars[bridge.WaveformBars-1-age] = float32(amp)
-	}
-	latest := wt.Bars[bridge.WaveformBars-1]
-	wt.RMS = latest * 0.45
-	wt.Peak = latest * 0.75
-	wt.LevelDB = float32(-52.0 + float64(latest)*48.0)
-	return wt
-}
-
-func (a *App) readWaveformTelemetry(now time.Time) bridge.WaveformTelemetry {
-	if a.previewVoiceWaveform.Peek() {
-		return simulatedWaveformTelemetry(now, a.previewVoiceStarted)
-	}
+func (a *App) readWaveformTelemetry(_ time.Time) bridge.WaveformTelemetry {
 	if a.ctrl != nil {
 		return a.ctrl.WaveformTelemetry()
 	}
@@ -452,8 +398,8 @@ func (a *App) waveformElapsedSec(now time.Time, wt bridge.WaveformTelemetry) flo
 	return wt.DurationSec
 }
 
-// voiceWaveformMonitor renders the full Apple Voice Memos waveform header + scrolling studio stage.
-// Used in PageVoice (standard 92 DIP) and PageSettings Diagnostics (compact 76 DIP).
+// voiceWaveformMonitor renders the full Apple Voice Memos waveform header + scrolling studio stage
+// for the Voice Input -> Voice Test section.
 func (a *App) voiceWaveformMonitor(compact bool) {
 	st := &waveformViewState{}
 	stageH := float32(92)
@@ -470,8 +416,7 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 					s.Width(7), s.Height(7), s.Radius(999), s.NoShrink(true),
 					s.Background(func() s.Color {
 						snap := a.snap.Get()
-						preview := a.previewVoiceWaveform.Get()
-						if !snap.VoiceStreaming && !preview {
+						if !snap.VoiceStreaming {
 							return s.Palette.TextMuted.Alpha(0.45)
 						}
 						switch snap.VoiceWarning {
@@ -487,9 +432,8 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 
 				ui.Text(func() string {
 					snap := a.snap.Get()
-					preview := a.previewVoiceWaveform.Get()
 					lang := a.lang()
-					if !snap.VoiceStreaming && !preview {
+					if !snap.VoiceStreaming {
 						return tr(lang, "Idle", "空闲")
 					}
 					switch snap.VoiceWarning {
@@ -505,8 +449,7 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 					s.FontWeight(s.Semibold),
 					s.TextColor(func() s.Color {
 						snap := a.snap.Get()
-						preview := a.previewVoiceWaveform.Get()
-						if !snap.VoiceStreaming && !preview {
+						if !snap.VoiceStreaming {
 							return s.Palette.TextMuted
 						}
 						switch snap.VoiceWarning {
@@ -563,7 +506,6 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 				streaming bool
 				warning   string
 				seq       uint64
-				preview   bool
 			}
 			ui.Watch(func() waveWatchKey {
 				snap := a.snap.Get()
@@ -571,7 +513,6 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 					streaming: snap.VoiceStreaming,
 					warning:   snap.VoiceWarning,
 					seq:       snap.WaveformSeq,
-					preview:   a.previewVoiceWaveform.Get(),
 				}
 			}, func(_, _ waveWatchKey) {
 				timerEl.Repaint()
@@ -591,7 +532,6 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 			streaming bool
 			warning   string
 			seq       uint64
-			preview   bool
 		}
 		ui.Watch(func() waveWatchKey {
 			snap := a.snap.Get()
@@ -599,140 +539,6 @@ func (a *App) voiceWaveformMonitor(compact bool) {
 				streaming: snap.VoiceStreaming,
 				warning:   snap.VoiceWarning,
 				seq:       snap.WaveformSeq,
-				preview:   a.previewVoiceWaveform.Get(),
-			}
-		}, func(_, _ waveWatchKey) {
-			waveEl.Repaint()
-		})
-	})
-}
-
-// homeVoiceWaveformDock renders the floating minimalist Apple Voice Memos dock
-// at the bottom of the 3D Home Stage whenever Voice is triggered — ZERO buttons!
-func (a *App) homeVoiceWaveformDock() {
-	st := &waveformViewState{}
-
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.MaxWidth(640),
-		s.Background(colorHomeDockBg),
-		s.BorderWidth(1),
-		s.BorderColor(colorHairline),
-		s.Radius(16),
-		s.Padding(12, 14, 14, 14),
-		s.Gap(8),
-	).Children(func() {
-		// Minimalist top status strip: pulsing red dot + "Voice Listening" + live tabular 00:xx.x timer.
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(
-					s.Width(7), s.Height(7), s.Radius(999), s.NoShrink(true),
-					s.Background(func() s.Color {
-						switch a.snap.Get().VoiceWarning {
-						case "critical":
-							return colorWaveCritBar
-						case "warning":
-							return colorWaveWarnBar
-						default:
-							return colorWaveRecBar
-						}
-					}),
-				)
-				ui.Text(func() string {
-					lang := a.lang()
-					switch a.snap.Get().VoiceWarning {
-					case "critical":
-						return tr(lang, "60s Limit Approaching", "即将到达 60 秒上限")
-					case "warning":
-						return tr(lang, "Voice · 60s Limit", "语音输入 · 接近 60 秒")
-					default:
-						return tr(lang, "Voice Recording", "语音录音中")
-					}
-				}).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Semibold),
-					s.TextColor(func() s.Color {
-						switch a.snap.Get().VoiceWarning {
-						case "critical":
-							return colorWaveCritBar
-						case "warning":
-							return colorWaveWarnBar
-						default:
-							return colorWaveRecBar
-						}
-					}),
-				)
-			})
-
-			var timerEl ui.Element
-			ui.Box().Ref(&timerEl).
-				Style(s.Width(150), s.Height(18), s.NoShrink(true)).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					now := p.Now()
-					wt := a.readWaveformTelemetry(now)
-					if wt.Streaming && !p.ReduceMotion() {
-						p.AnimationFrameRate(60)
-					}
-					elapsed := a.waveformElapsedSec(now, wt)
-					txt := formatTabularTimer(elapsed) + " / 01:00"
-					col := s.Palette.Text
-					switch wt.Warning {
-					case "critical":
-						col = colorWaveCritBar
-					case "warning":
-						col = colorWaveWarnBar
-					}
-					if txt != st.lastTimerTxt || st.lastTimerLay == nil {
-						st.lastTimerTxt = txt
-						st.lastTimerLay = p.ShapeText(txt, stWaveTimerText, r.W)
-					}
-					if st.lastTimerLay != nil {
-						tx := r.X + max(float32(0), r.W-st.lastTimerLay.Width)
-						ty := r.Y + max(float32(0), (r.H-st.lastTimerLay.Height)/2)
-						p.Text(st.lastTimerLay, tx, ty, col)
-					}
-				})
-
-			type waveWatchKey struct {
-				streaming bool
-				warning   string
-				seq       uint64
-				preview   bool
-			}
-			ui.Watch(func() waveWatchKey {
-				snap := a.snap.Get()
-				return waveWatchKey{
-					streaming: snap.VoiceStreaming,
-					warning:   snap.VoiceWarning,
-					seq:       snap.WaveformSeq,
-					preview:   a.previewVoiceWaveform.Get(),
-				}
-			}, func(_, _ waveWatchKey) {
-				timerEl.Repaint()
-			})
-		})
-
-		var waveEl ui.Element
-		ui.Box().Ref(&waveEl).
-			Style(s.Width(s.Fill), s.Height(92)).
-			Draw(func(p *ui.Painter, r ui.Rect) {
-				wt := a.readWaveformTelemetry(p.Now())
-				st.paintStage(p, r, wt, false)
-			})
-
-		type waveWatchKey struct {
-			streaming bool
-			warning   string
-			seq       uint64
-			preview   bool
-		}
-		ui.Watch(func() waveWatchKey {
-			snap := a.snap.Get()
-			return waveWatchKey{
-				streaming: snap.VoiceStreaming,
-				warning:   snap.VoiceWarning,
-				seq:       snap.WaveformSeq,
-				preview:   a.previewVoiceWaveform.Get(),
 			}
 		}, func(_, _ waveWatchKey) {
 			waveEl.Repaint()

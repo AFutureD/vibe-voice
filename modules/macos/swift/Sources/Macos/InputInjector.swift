@@ -113,7 +113,7 @@ enum InputInjector {
         }
     }
 
-    static func moveMouse(dx: Int, dy: Int) throws {
+    static func moveMouse(dx: Int, dy: Int, dragging: Bool = false) throws {
         guard AXIsProcessTrusted() else {
             throw MacosError.permissionDenied
         }
@@ -122,7 +122,7 @@ enum InputInjector {
 
         guard let event = CGEvent(
             mouseEventSource: nil,
-            mouseType: .mouseMoved,
+            mouseType: dragging ? .leftMouseDragged : .mouseMoved,
             mouseCursorPosition: target,
             mouseButton: .left
         ) else {
@@ -326,5 +326,268 @@ final class AppSwitcherInjector: @unchecked Sendable {
         up.flags = flags
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+    }
+}
+
+/// Manages stateful key-hold and mouse-button-hold synthesis using a persistent
+/// HID event source and guarantees releasing all held keys, modifiers, and the
+/// left mouse button on explicit releaseAll() or deinit.
+final class HeldInputInjector: @unchecked Sendable {
+    private static let modifierSpecs: [(keyCode: CGKeyCode, flag: CGEventFlags)] = [
+        (55, .maskCommand),     // Left Command
+        (56, .maskShift),       // Left Shift
+        (58, .maskAlternate),   // Left Option / Alt
+        (59, .maskControl),     // Left Control
+        (63, .maskSecondaryFn), // Fn
+    ]
+
+    private let lock = NSLock()
+    private var eventSource: CGEventSource?
+    private var heldKeys: [KeyStroke] = []
+    private var mouseButtonHeld = false
+
+    deinit {
+        releaseAll()
+    }
+
+    var isMouseButtonHeld: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return mouseButtonHeld
+    }
+
+    func sendKeyEvent(stroke: KeyStroke, down: Bool) throws {
+        guard stroke.keyCode >= 0, stroke.keyCode <= Int(UInt16.max) else {
+            throw MacosError.invalidArgument
+        }
+        guard AXIsProcessTrusted() else {
+            throw MacosError.permissionDenied
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let strokeFlags = Self.flags(for: stroke)
+        let keyCode = CGKeyCode(stroke.keyCode)
+        let src = ensureEventSourceLocked()
+
+        if down {
+            if heldKeys.contains(stroke) {
+                return
+            }
+
+            let existingFlags = Self.unionFlags(for: heldKeys)
+            var activeFlags = existingFlags
+            var newlyPressedModifiers: [(keyCode: CGKeyCode, flag: CGEventFlags)] = []
+
+            if !strokeFlags.isEmpty {
+                do {
+                    for spec in Self.modifierSpecs where strokeFlags.contains(spec.flag) {
+                        if !activeFlags.contains(spec.flag) {
+                            activeFlags.insert(spec.flag)
+                            try postFlags(
+                                source: src,
+                                keyCode: spec.keyCode,
+                                flags: activeFlags,
+                                down: true
+                            )
+                            newlyPressedModifiers.append(spec)
+                        }
+                    }
+                } catch {
+                    for spec in newlyPressedModifiers.reversed() {
+                        activeFlags.remove(spec.flag)
+                        try? postFlags(
+                            source: src,
+                            keyCode: spec.keyCode,
+                            flags: activeFlags,
+                            down: false
+                        )
+                    }
+                    throw error
+                }
+            }
+
+            do {
+                try postKey(source: src, keyCode: keyCode, flags: strokeFlags, down: true)
+            } catch {
+                for spec in newlyPressedModifiers.reversed() {
+                    activeFlags.remove(spec.flag)
+                    try? postFlags(
+                        source: src,
+                        keyCode: spec.keyCode,
+                        flags: activeFlags,
+                        down: false
+                    )
+                }
+                throw error
+            }
+
+            heldKeys.append(stroke)
+            return
+        }
+
+        // down == false
+        heldKeys.removeAll { $0 == stroke }
+        let remainingFlags = Self.unionFlags(for: heldKeys)
+        let modifiersToRelease = strokeFlags.subtracting(remainingFlags)
+
+        defer {
+            if !modifiersToRelease.isEmpty {
+                var currentFlags = remainingFlags.union(modifiersToRelease)
+                for spec in Self.modifierSpecs.reversed() where modifiersToRelease.contains(spec.flag) {
+                    currentFlags.remove(spec.flag)
+                    try? postFlags(
+                        source: src,
+                        keyCode: spec.keyCode,
+                        flags: currentFlags,
+                        down: false
+                    )
+                }
+            }
+        }
+
+        try postKey(source: src, keyCode: keyCode, flags: strokeFlags, down: false)
+    }
+
+    func setMouseButtonHeld(down: Bool) throws {
+        guard AXIsProcessTrusted() else {
+            throw MacosError.permissionDenied
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let current = CGEvent(source: nil)?.location ?? .zero
+        let src = ensureEventSourceLocked()
+
+        if down {
+            guard !mouseButtonHeld else {
+                return
+            }
+            try postMouse(source: src, type: .leftMouseDown, location: current)
+            mouseButtonHeld = true
+        } else {
+            guard mouseButtonHeld else {
+                return
+            }
+            mouseButtonHeld = false
+            try postMouse(source: src, type: .leftMouseUp, location: current)
+        }
+    }
+
+    func releaseAll() {
+        lock.lock()
+        let keysToRelease = heldKeys
+        let releaseMouse = mouseButtonHeld
+        heldKeys.removeAll()
+        mouseButtonHeld = false
+        let src = (keysToRelease.isEmpty && !releaseMouse) ? nil : ensureEventSourceLocked()
+        lock.unlock()
+
+        guard !keysToRelease.isEmpty || releaseMouse else {
+            return
+        }
+        guard AXIsProcessTrusted() else {
+            return
+        }
+
+        for stroke in keysToRelease.reversed() {
+            let strokeFlags = Self.flags(for: stroke)
+            try? postKey(
+                source: src,
+                keyCode: CGKeyCode(stroke.keyCode),
+                flags: strokeFlags,
+                down: false
+            )
+        }
+
+        var remainingModifiers = Self.unionFlags(for: keysToRelease)
+        if !remainingModifiers.isEmpty {
+            for spec in Self.modifierSpecs.reversed() where remainingModifiers.contains(spec.flag) {
+                remainingModifiers.remove(spec.flag)
+                try? postFlags(
+                    source: src,
+                    keyCode: spec.keyCode,
+                    flags: remainingModifiers,
+                    down: false
+                )
+            }
+        }
+
+        if releaseMouse {
+            let current = CGEvent(source: nil)?.location ?? .zero
+            try? postMouse(source: src, type: .leftMouseUp, location: current)
+        }
+    }
+
+    private static func flags(for stroke: KeyStroke) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if stroke.cmd { flags.insert(.maskCommand) }
+        if stroke.shift { flags.insert(.maskShift) }
+        if stroke.alt { flags.insert(.maskAlternate) }
+        if stroke.ctrl { flags.insert(.maskControl) }
+        if stroke.fn { flags.insert(.maskSecondaryFn) }
+        return flags
+    }
+
+    private static func unionFlags(for strokes: [KeyStroke]) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        for stroke in strokes {
+            flags.formUnion(Self.flags(for: stroke))
+        }
+        return flags
+    }
+
+    private func ensureEventSourceLocked() -> CGEventSource? {
+        if let src = eventSource {
+            return src
+        }
+        let created = CGEventSource(stateID: .hidSystemState)
+        eventSource = created
+        return created
+    }
+
+    private func postFlags(
+        source: CGEventSource?,
+        keyCode: CGKeyCode,
+        flags: CGEventFlags,
+        down: Bool
+    ) throws {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else {
+            throw MacosError.permissionDenied
+        }
+        event.type = .flagsChanged
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func postKey(
+        source: CGEventSource?,
+        keyCode: CGKeyCode,
+        flags: CGEventFlags,
+        down: Bool
+    ) throws {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else {
+            throw MacosError.permissionDenied
+        }
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func postMouse(
+        source: CGEventSource?,
+        type: CGEventType,
+        location: CGPoint
+    ) throws {
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: type,
+            mouseCursorPosition: location,
+            mouseButton: .left
+        ) else {
+            throw MacosError.permissionDenied
+        }
+        event.post(tap: .cghidEventTap)
     }
 }

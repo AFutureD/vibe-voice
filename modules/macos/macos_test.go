@@ -94,6 +94,14 @@ func TestHostCatalogPermissionsAndValidation(t *testing.T) {
 	if err := host.SendKeyStroke(macos.KeyStroke{KeyCode: -1}); !errors.Is(err, macos.ErrInvalidArgument) {
 		t.Errorf("SendKeyStroke(KeyCode:-1) = %v, want %v", err, macos.ErrInvalidArgument)
 	}
+	if err := host.SendKeyEvent(macos.KeyStroke{KeyCode: -1}, true); !errors.Is(err, macos.ErrInvalidArgument) {
+		t.Errorf("SendKeyEvent(KeyCode:-1, down:true) = %v, want %v", err, macos.ErrInvalidArgument)
+	}
+	if err := host.SendKeyEvent(macos.KeyStroke{KeyCode: 0x10000}, false); !errors.Is(err, macos.ErrInvalidArgument) {
+		t.Errorf("SendKeyEvent(KeyCode:0x10000, down:false) = %v, want %v", err, macos.ErrInvalidArgument)
+	}
+	// Idempotent no-op release when no inputs are held.
+	host.ReleaseAllHeldInputs()
 	if err := host.AppSwitcherAction("invalid"); !errors.Is(err, macos.ErrInvalidArgument) {
 		t.Errorf("AppSwitcherAction(\"invalid\") = %v, want %v", err, macos.ErrInvalidArgument)
 	}
@@ -142,6 +150,12 @@ func TestHostCatalogPermissionsAndValidation(t *testing.T) {
 		if err := host.SendKeyStroke(macos.KeyStroke{KeyCode: 0}); !errors.Is(err, macos.ErrPermissionDenied) {
 			t.Errorf("SendKeyStroke without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
 		}
+		if err := host.SendKeyEvent(macos.KeyStroke{KeyCode: 0}, true); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SendKeyEvent(down:true) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+		if err := host.SendKeyEvent(macos.KeyStroke{KeyCode: 0}, false); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SendKeyEvent(down:false) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
 		if err := host.AppSwitcherAction("open"); !errors.Is(err, macos.ErrPermissionDenied) {
 			t.Errorf("AppSwitcherAction(\"open\") without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
 		}
@@ -157,9 +171,73 @@ func TestHostCatalogPermissionsAndValidation(t *testing.T) {
 		if err := host.ClickMouse(); !errors.Is(err, macos.ErrPermissionDenied) {
 			t.Errorf("ClickMouse without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
 		}
+		if err := host.SetMouseButtonHeld(true); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SetMouseButtonHeld(true) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+		if err := host.SetMouseButtonHeld(false); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SetMouseButtonHeld(false) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
 		if err := host.ScrollWheel(0); !errors.Is(err, macos.ErrPermissionDenied) {
 			t.Errorf("ScrollWheel without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
 		}
+	}
+}
+
+func TestHostHeldInputsValidationAndSafety(t *testing.T) {
+	host, err := macos.NewHost()
+	if err != nil {
+		t.Fatalf("NewHost() failed: %v", err)
+	}
+	defer host.ReleaseAllHeldInputs()
+
+	// KeyCode boundary validation must run before permission checks.
+	invalidStrokes := []macos.KeyStroke{
+		{KeyCode: -1},
+		{KeyCode: -1, Cmd: true, Shift: true},
+		{KeyCode: 65536},
+		{KeyCode: 0x1FFFF, Alt: true, Ctrl: true, Fn: true},
+	}
+	for _, stroke := range invalidStrokes {
+		for _, down := range []bool{true, false} {
+			if err := host.SendKeyEvent(stroke, down); !errors.Is(err, macos.ErrInvalidArgument) {
+				t.Errorf("SendKeyEvent(%+v, %v) = %v, want %v", stroke, down, err, macos.ErrInvalidArgument)
+			}
+		}
+	}
+
+	perms := host.CheckPermissions()
+	if perms.Accessibility != "granted" {
+		if err := host.SendKeyEvent(macos.KeyStroke{KeyCode: 49, Cmd: true, Shift: true}, true); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SendKeyEvent(valid, true) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+		if err := host.SendKeyEvent(macos.KeyStroke{KeyCode: 49, Cmd: true, Shift: true}, false); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SendKeyEvent(valid, false) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+		if err := host.SetMouseButtonHeld(true); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SetMouseButtonHeld(true) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+		if err := host.SetMouseButtonHeld(false); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("SetMouseButtonHeld(false) without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+	} else {
+		// Releasing mouse button while not held is a safe idempotent no-op.
+		if err := host.SetMouseButtonHeld(false); err != nil {
+			t.Errorf("SetMouseButtonHeld(false) when idle = %v, want nil", err)
+		}
+	}
+
+	// Repeated and concurrent ReleaseAllHeldInputs calls when idle must be safe and race-free.
+	done := make(chan struct{}, 4)
+	for range 4 {
+		go func() {
+			for range 10 {
+				host.ReleaseAllHeldInputs()
+			}
+			done <- struct{}{}
+		}()
+	}
+	for range 4 {
+		<-done
 	}
 }
 

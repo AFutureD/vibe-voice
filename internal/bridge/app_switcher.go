@@ -72,8 +72,8 @@ func isFastAppSwitcherMapping(m store.ButtonMapping) bool {
 		return false
 	}
 	hasDouble := m.DoubleClick != "" && m.DoubleClick != "none"
-	hasLong := m.LongPress != "" && m.LongPress != "none"
-	return !hasDouble && !hasLong
+	hasHold := m.Hold.Kind != "" && m.Hold.Kind != atvv.HoldNone
+	return !hasDouble && !hasHold
 }
 
 // handleHID intercepts raw HID button transitions for the 3-state App Switcher machine
@@ -335,8 +335,8 @@ func (s *appSwitcherSession) handleHID(
 	return filtered, true, false
 }
 
-// openFromGesture activates the App Switcher when triggered via DoubleClick, LongPress,
-// or SingleClick on a button that also has DoubleClick/LongPress mappings.
+// openFromGesture activates the App Switcher when triggered via DoubleClick, HoldTrigger,
+// HoldStart, or SingleClick on a button that also has DoubleClick/Hold mappings.
 func (s *appSwitcherSession) openFromGesture(btn atvv.RemoteButton, kind atvv.GestureKind) (resetGestures bool, errAction string, err error) {
 	s.mu.Lock()
 	if s.state == appSwitcherSelecting {
@@ -367,8 +367,8 @@ func (s *appSwitcherSession) openFromGesture(btn atvv.RemoteButton, kind atvv.Ge
 	s.heldButton = ""
 	s.heldDir = ""
 
-	if kind == atvv.GestureLongPress || kind == atvv.GestureHoldStart {
-		// LongPress enters selecting mode directly and stays open until OK / Back / 15s safety cancel.
+	if kind == atvv.GestureHoldTrigger || kind == atvv.GestureHoldStart {
+		// HoldTrigger / HoldStart enters selecting mode directly and stays open until OK / Back / 15s safety cancel.
 		s.state = appSwitcherSelecting
 		s.triggerButton = btn
 		if err := s.callHostLocked("open"); err != nil {

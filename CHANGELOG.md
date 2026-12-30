@@ -2,6 +2,19 @@
 
 All notable changes to **Xiaomi Remote** are documented in this file.
 
+## 0.3.0
+
+Interactive `⌘Tab` app switching, unified 3-mode button mapping with true native key hold, directional 3D button highlighting, and a streamlined macOS interface.
+
+### Added
+- **Interactive `⌘Tab` App Switcher**: Short-press the TV button to switch directly to your previous app; hold the TV button to open and keep macOS's native `⌘Tab` App Switcher open after release, browse with D-pad arrows (with smooth hold repeat), confirm with OK, or cancel with Back/Power. Includes dedicated `CGEventTap` suppression so Xiaomi TV key's hardware Grave (`0x35`) never leaks backticks or interferes with `⌘Tab`.
+- **Unified 3-Mode Button Mapping (`SingleClick` / `DoubleClick` / `Hold`) with True Native Key Hold**: Clean-slate redesign of button mapping into 3 clear triggers and 3 explicit Hold behaviors — **Repeat Tap**, **Long Press** (once or repeat), and **Hold Key** (true native `keyDown`/`keyUp` & left mouse button hold-to-drag with fail-safe release on disconnect/disable).
+- **Directional & Rocker 3D Button Highlighting**: Custom Metal/SceneKit object-space surface shaders light only the pressed `+`/`-` half of the volume rocker and only the pressed 90° quadrant of the D-pad ring with calibrated Xiaomi Orange glow.
+
+### Improved
+- **Streamlined Interface & Layout**: Tightened sidebar spacing below macOS traffic lights; removed bottom voice waveform dock from Home (keeping full-height centered 3D remote + voice button glow); frameless 3D remote on Button Mapping; relocated Custom Mapping toggle, Double-Click/Long-Press timing (`300/550ms`), and Restore Defaults into a single-layer **Button Mapping** card in **Settings & Logs**; removed redundant commentary pills/labels on Button Mapping and Voice Input; cleaned **Hardware & Audio Diagnostics** to keep only real protocol/audio diagnostics.
+- **Cleaner Toast Notifications**: Removed redundant navigation/refresh toasts and repositioned remaining confirmation/error toasts cleanly to bottom-center of the content pane.
+
 ## 0.2.0
 
 Interactive 3D RC003 Home showcase, Apple Voice Memos–style live waveform, and seamless native macOS window chrome.

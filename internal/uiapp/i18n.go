@@ -284,37 +284,18 @@ func formatButtonShort(lang string, btn atvv.RemoteButton) string {
 	}
 }
 
-func formatHoldMode(lang string, mode atvv.HoldMode) string {
-	switch mode {
-	case atvv.HoldOnce:
-		return tr(lang, "Once", "单次触发")
+func formatHoldKind(lang string, kind atvv.HoldKind) string {
+	switch kind {
+	case atvv.HoldNone, "":
+		return tr(lang, "None", "无")
 	case atvv.HoldRepeatSingle:
-		return tr(lang, "Repeat Single", "连发单击")
-	case atvv.HoldRepeatLong:
-		return tr(lang, "Repeat Long", "连发长按")
-	case atvv.HoldSingleHold:
-		return tr(lang, "Single Hold", "单击按住")
-	case atvv.HoldLongHold:
-		return tr(lang, "Long Hold", "长按按住")
+		return tr(lang, "Repeat Tap", "按住连发")
+	case atvv.HoldTrigger:
+		return tr(lang, "Long Press", "长按触发")
+	case atvv.HoldKeep:
+		return tr(lang, "Hold Key", "按住保持")
 	default:
-		return string(mode)
-	}
-}
-
-func formatHoldModeShort(lang string, mode atvv.HoldMode) string {
-	switch mode {
-	case atvv.HoldOnce:
-		return tr(lang, "Once", "单次")
-	case atvv.HoldRepeatSingle:
-		return tr(lang, "Repeat", "连发")
-	case atvv.HoldRepeatLong:
-		return tr(lang, "Repeat Long", "长按连发")
-	case atvv.HoldSingleHold:
-		return tr(lang, "Hold", "按住")
-	case atvv.HoldLongHold:
-		return tr(lang, "Long Hold", "长按按住")
-	default:
-		return string(mode)
+		return string(kind)
 	}
 }
 

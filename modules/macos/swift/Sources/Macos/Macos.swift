@@ -7,9 +7,11 @@ func makeHost() throws -> any Host {
 final class MacosHost: Host {
     private let audio = AudioOutputManager()
     private let appSwitcher = AppSwitcherInjector()
+    private let heldInputInjector = HeldInputInjector()
     private let tvSuppressor = TVKeySuppressor()
 
     deinit {
+        heldInputInjector.releaseAll()
         tvSuppressor.shutdown()
     }
 
@@ -93,6 +95,10 @@ final class MacosHost: Host {
         try InputInjector.sendKeyStroke(stroke: stroke)
     }
 
+    func sendKeyEvent(stroke: KeyStroke, down: Bool) throws {
+        try heldInputInjector.sendKeyEvent(stroke: stroke, down: down)
+    }
+
     func appSwitcherAction(action: String) throws {
         try appSwitcher.perform(action: action)
     }
@@ -106,11 +112,19 @@ final class MacosHost: Host {
     }
 
     func moveMouse(dx: Int, dy: Int) throws {
-        try InputInjector.moveMouse(dx: dx, dy: dy)
+        try InputInjector.moveMouse(dx: dx, dy: dy, dragging: heldInputInjector.isMouseButtonHeld)
     }
 
     func clickMouse() throws {
         try InputInjector.clickMouse()
+    }
+
+    func setMouseButtonHeld(down: Bool) throws {
+        try heldInputInjector.setMouseButtonHeld(down: down)
+    }
+
+    func releaseAllHeldInputs() {
+        heldInputInjector.releaseAll()
     }
 
     func scrollWheel(dy: Int) throws {

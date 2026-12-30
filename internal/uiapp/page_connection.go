@@ -655,7 +655,6 @@ func (a *App) audioOutputCard(c *ui.Context) {
 			iconActionButton(kubaiRotateCw, 13, s.Palette.TextMuted, a.t("Refresh Devices", "刷新设备"), func() {
 				if a.ctrl != nil {
 					a.ctrl.RefreshOutputDevices()
-					c.Toast(tr(a.langPeek(), "Refreshed audio devices", "已刷新音频设备列表"))
 				}
 			})
 		})

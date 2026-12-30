@@ -24,7 +24,12 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 	if len(cfg.ButtonMappings) != 12 {
 		t.Fatalf("expected 12 button mappings, got %d", len(cfg.ButtonMappings))
 	}
-	if cfg.ButtonMappings[atvv.ButtonPower].SingleClick != "esc" || cfg.ButtonMappings[atvv.ButtonTV].SingleClick != "app_switcher" {
+	if cfg.ButtonMappings[atvv.ButtonPower].SingleClick != "esc" ||
+		cfg.ButtonMappings[atvv.ButtonPower].Hold.Kind != atvv.HoldNone ||
+		cfg.ButtonMappings[atvv.ButtonTV].SingleClick != "app_switcher" ||
+		cfg.ButtonMappings[atvv.ButtonTV].Hold.Kind != atvv.HoldNone ||
+		cfg.ButtonMappings[atvv.ButtonUp].Hold.Kind != atvv.HoldRepeatSingle ||
+		cfg.ButtonMappings[atvv.ButtonVolUp].Hold.Kind != atvv.HoldRepeatSingle {
 		t.Fatalf("unexpected default mappings: %+v", cfg.ButtonMappings)
 	}
 
@@ -36,7 +41,11 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 		s.Language = "zh-Hans"
 		m := s.ButtonMappings[atvv.ButtonOK]
 		m.DoubleClick = "copy"
+		m.Hold = HoldConfig{Kind: atvv.HoldTrigger, Action: "paste", Repeat: true}
 		s.ButtonMappings[atvv.ButtonOK] = m
+		mTV := s.ButtonMappings[atvv.ButtonTV]
+		mTV.Hold = HoldConfig{Kind: atvv.HoldKeep}
+		s.ButtonMappings[atvv.ButtonTV] = mTV
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings failed: %v", err)
@@ -56,7 +65,13 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	got := st2.Settings()
-	if got.OutputVolumePercent != 240 || got.VoiceTool != "typeless" || !got.SimulateFnTap || got.Language != "zh-Hans" || got.ButtonMappings[atvv.ButtonOK].DoubleClick != "copy" {
+	if got.OutputVolumePercent != 240 ||
+		got.VoiceTool != "typeless" ||
+		!got.SimulateFnTap ||
+		got.Language != "zh-Hans" ||
+		got.ButtonMappings[atvv.ButtonOK].DoubleClick != "copy" ||
+		got.ButtonMappings[atvv.ButtonOK].Hold != (HoldConfig{Kind: atvv.HoldTrigger, Action: "paste", Repeat: true}) ||
+		got.ButtonMappings[atvv.ButtonTV].Hold != (HoldConfig{Kind: atvv.HoldKeep}) {
 		t.Fatalf("reopened settings mismatch: %+v", got)
 	}
 
@@ -77,11 +92,14 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 	if len(rep.Rejected) != 0 {
 		t.Fatalf("expected 0 rejected on clean export, got %v", rep.Rejected)
 	}
-	if st3.Settings().OutputVolumePercent != 240 || st3.Settings().Language != "zh-Hans" {
+	if st3.Settings().OutputVolumePercent != 240 ||
+		st3.Settings().Language != "zh-Hans" ||
+		st3.Settings().ButtonMappings[atvv.ButtonOK].Hold != (HoldConfig{Kind: atvv.HoldTrigger, Action: "paste", Repeat: true}) ||
+		st3.Settings().ButtonMappings[atvv.ButtonTV].Hold != (HoldConfig{Kind: atvv.HoldKeep}) {
 		t.Fatalf("imported settings mismatch: %+v", st3.Settings())
 	}
 
-	// Import with invalid ranges, foreign remote, and unknown preset -> safely rejected while valid fields apply
+	// Import with invalid ranges, foreign remote, and invalid hold configs -> safely rejected while valid fields apply
 	badJSON := []byte(`{
 		"output_volume_percent": 5000,
 		"double_click_ms": 10,
@@ -93,7 +111,9 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 			{"id": "good-1", "name": "Xiaomi Bluetooth Remote 2 Pro", "model": "RC003"}
 		],
 		"button_mappings": {
-			"ok": {"single_click": "nonexistent_action", "hold_mode": "invalid_mode"},
+			"ok": {"single_click": "nonexistent_action", "hold": {"kind": "invalid_kind"}},
+			"home": {"single_click": "show_desktop", "hold": {"kind": "trigger", "action": "none"}},
+			"vol_up": {"single_click": "volume_up", "hold": {"kind": "hold_key"}},
 			"not_a_button": {"single_click": "esc"}
 		}
 	}`)
@@ -101,7 +121,7 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportSettingsJSON partial error: %v", err)
 	}
-	if len(rep.Rejected) < 6 {
+	if len(rep.Rejected) < 8 {
 		t.Fatalf("expected multiple rejected entries, got %v", rep.Rejected)
 	}
 	after := st3.Settings()
@@ -113,6 +133,143 @@ func TestStoreSettingsPersistenceAndExportImport(t *testing.T) {
 	}
 	if len(after.KnownRemotes) != 1 || after.KnownRemotes[0].ID != "good-1" {
 		t.Fatalf("foreign remote should be rejected from known_remotes, got %+v", after.KnownRemotes)
+	}
+	if after.ButtonMappings[atvv.ButtonOK].Hold != (HoldConfig{Kind: atvv.HoldTrigger, Action: "paste", Repeat: true}) {
+		t.Fatalf("invalid hold kind should leave previous OK hold untouched, got %+v", after.ButtonMappings[atvv.ButtonOK])
+	}
+	if after.ButtonMappings[atvv.ButtonVolUp].Hold.Kind == atvv.HoldKeep {
+		t.Fatalf("unsupported hold_key for media key should not be imported, got %+v", after.ButtonMappings[atvv.ButtonVolUp])
+	}
+}
+
+func TestHoldKeepHelpersAndNormalization(t *testing.T) {
+	// ActionPreset.SupportsHoldKeep
+	supportCases := map[string]bool{
+		"none":         false, // ActionNone
+		"return":       true,  // ActionKeyStroke
+		"mouse_click":  true,  // ActionMouseClick
+		"app_switcher": true,  // ActionAppSwitcher
+		"volume_up":    false, // ActionMediaKey
+		"mouse_up":     false, // ActionMouseMove
+		"scroll_up":    false, // ActionScroll
+	}
+	for id, want := range supportCases {
+		p, ok := FindActionPreset(id)
+		if !ok {
+			t.Fatalf("missing preset %q", id)
+		}
+		if got := p.SupportsHoldKeep(); got != want {
+			t.Fatalf("preset %q SupportsHoldKeep() = %v, want %v", id, got, want)
+		}
+	}
+
+	// EffectiveHoldKeepAction & IsImmediateHoldKeep
+	mImmEmpty := ButtonMapping{SingleClick: "space", Hold: HoldConfig{Kind: atvv.HoldKeep}}
+	if mImmEmpty.EffectiveHoldKeepAction() != "space" || !mImmEmpty.IsImmediateHoldKeep() {
+		t.Fatalf("expected immediate HoldKeep fallback to space, got eff=%q imm=%v", mImmEmpty.EffectiveHoldKeepAction(), mImmEmpty.IsImmediateHoldKeep())
+	}
+
+	mImmSame := ButtonMapping{SingleClick: "space", DoubleClick: "none", Hold: HoldConfig{Kind: atvv.HoldKeep, Action: "space"}}
+	if mImmSame.EffectiveHoldKeepAction() != "space" || !mImmSame.IsImmediateHoldKeep() {
+		t.Fatalf("expected immediate HoldKeep when Hold.Action == SingleClick and DoubleClick == none, got eff=%q imm=%v", mImmSame.EffectiveHoldKeepAction(), mImmSame.IsImmediateHoldKeep())
+	}
+
+	mDelayedDouble := ButtonMapping{SingleClick: "space", DoubleClick: "copy", Hold: HoldConfig{Kind: atvv.HoldKeep}}
+	if mDelayedDouble.EffectiveHoldKeepAction() != "space" || mDelayedDouble.IsImmediateHoldKeep() {
+		t.Fatalf("expected delayed HoldKeep when DoubleClick is set, got eff=%q imm=%v", mDelayedDouble.EffectiveHoldKeepAction(), mDelayedDouble.IsImmediateHoldKeep())
+	}
+
+	mDelayedDiff := ButtonMapping{SingleClick: "space", Hold: HoldConfig{Kind: atvv.HoldKeep, Action: "mouse_click"}}
+	if mDelayedDiff.EffectiveHoldKeepAction() != "mouse_click" || mDelayedDiff.IsImmediateHoldKeep() {
+		t.Fatalf("expected delayed HoldKeep when Hold.Action differs from SingleClick, got eff=%q imm=%v", mDelayedDiff.EffectiveHoldKeepAction(), mDelayedDiff.IsImmediateHoldKeep())
+	}
+
+	mNotHoldKeep := ButtonMapping{SingleClick: "space", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}}
+	if mNotHoldKeep.IsImmediateHoldKeep() {
+		t.Fatal("IsImmediateHoldKeep must be false when Hold.Kind != HoldKeep")
+	}
+
+	// normalizeButtonMapping rules
+	fb := ButtonMapping{SingleClick: "return", Hold: HoldConfig{Kind: atvv.HoldNone}}
+
+	// 1. Unknown/empty Hold.Kind -> HoldNone, clears Action & Repeat
+	got := normalizeButtonMapping(ButtonMapping{
+		SingleClick: "esc",
+		Hold:        HoldConfig{Kind: "bogus", Action: "copy", Repeat: true},
+	}, fb)
+	if got.Hold != (HoldConfig{Kind: atvv.HoldNone}) {
+		t.Fatalf("unknown hold kind got %+v, want HoldNone", got.Hold)
+	}
+
+	// 2. HoldNone & HoldRepeatSingle clear Action & Repeat
+	for _, kind := range []atvv.HoldKind{atvv.HoldNone, atvv.HoldRepeatSingle} {
+		got = normalizeButtonMapping(ButtonMapping{
+			SingleClick: "arrow_up",
+			Hold:        HoldConfig{Kind: kind, Action: "copy", Repeat: true},
+		}, fb)
+		if got.Hold != (HoldConfig{Kind: kind}) {
+			t.Fatalf("%s should clear Action/Repeat, got %+v", kind, got.Hold)
+		}
+	}
+
+	// 3. HoldTrigger with empty/none/unknown action downgrades to HoldNone
+	for _, act := range []string{"", "none", "does_not_exist"} {
+		got = normalizeButtonMapping(ButtonMapping{
+			SingleClick: "return",
+			Hold:        HoldConfig{Kind: atvv.HoldTrigger, Action: act, Repeat: true},
+		}, fb)
+		if got.Hold != (HoldConfig{Kind: atvv.HoldNone}) {
+			t.Fatalf("HoldTrigger with action=%q should downgrade to HoldNone, got %+v", act, got.Hold)
+		}
+	}
+
+	// 4. HoldTrigger with valid action preserves Action and Repeat
+	got = normalizeButtonMapping(ButtonMapping{
+		SingleClick: "return",
+		Hold:        HoldConfig{Kind: atvv.HoldTrigger, Action: "volume_up", Repeat: true},
+	}, fb)
+	if got.Hold != (HoldConfig{Kind: atvv.HoldTrigger, Action: "volume_up", Repeat: true}) {
+		t.Fatalf("valid HoldTrigger should be preserved, got %+v", got.Hold)
+	}
+
+	// 5. HoldKeep clears Repeat; invalid Hold.Action clears to "" and falls back to supported SingleClick
+	got = normalizeButtonMapping(ButtonMapping{
+		SingleClick: "space",
+		Hold:        HoldConfig{Kind: atvv.HoldKeep, Action: "unknown_action", Repeat: true},
+	}, fb)
+	if got.Hold != (HoldConfig{Kind: atvv.HoldKeep}) {
+		t.Fatalf("HoldKeep with invalid action + supported single_click should fallback cleanly, got %+v", got.Hold)
+	}
+
+	// 6. HoldKeep with valid but unsupported Hold.Action (ActionMediaKey) downgrades to HoldNone
+	got = normalizeButtonMapping(ButtonMapping{
+		SingleClick: "space",
+		Hold:        HoldConfig{Kind: atvv.HoldKeep, Action: "volume_up"},
+	}, fb)
+	if got.Hold != (HoldConfig{Kind: atvv.HoldNone}) {
+		t.Fatalf("HoldKeep with unsupported media_key action should downgrade to HoldNone, got %+v", got.Hold)
+	}
+
+	// 7. HoldKeep falling back to unsupported SingleClick (ActionScroll / ActionMouseMove / ActionNone) downgrades to HoldNone
+	for _, sc := range []string{"", "none", "volume_up", "scroll_up", "mouse_up"} {
+		got = normalizeButtonMapping(ButtonMapping{
+			SingleClick: sc,
+			Hold:        HoldConfig{Kind: atvv.HoldKeep},
+		}, fb)
+		if got.Hold != (HoldConfig{Kind: atvv.HoldNone}) {
+			t.Fatalf("HoldKeep with unsupported SingleClick=%q should downgrade to HoldNone, got %+v", sc, got.Hold)
+		}
+	}
+
+	// 8. HoldKeep with SingleClick="none" and valid supported Hold.Action="mouse_click" or "app_switcher" is preserved
+	for _, act := range []string{"mouse_click", "app_switcher", "space"} {
+		got = normalizeButtonMapping(ButtonMapping{
+			SingleClick: "none",
+			Hold:        HoldConfig{Kind: atvv.HoldKeep, Action: act, Repeat: true},
+		}, fb)
+		if got.Hold != (HoldConfig{Kind: atvv.HoldKeep, Action: act}) {
+			t.Fatalf("HoldKeep with supported Hold.Action=%q should be preserved (Repeat cleared), got %+v", act, got.Hold)
+		}
 	}
 }
 

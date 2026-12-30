@@ -15,25 +15,15 @@ import (
 )
 
 func (a *App) isHomePaired(snap bridge.Snapshot) bool {
-	if a.previewUnpaired.Get() {
-		return false
-	}
 	return snap.Phase == bridge.PhaseReady && snap.ConnectedDevice != nil
 }
 
 func (a *App) isHomePairedPeek(snap bridge.Snapshot) bool {
-	if a.previewUnpaired.Peek() {
-		return false
-	}
 	return snap.Phase == bridge.PhaseReady && snap.ConnectedDevice != nil
 }
 
-func (a *App) isHomeVoiceActive(snap bridge.Snapshot) bool {
-	return snap.VoiceStreaming || a.previewVoiceWaveform.Get()
-}
-
 func (a *App) isHomeVoiceActivePeek(snap bridge.Snapshot) bool {
-	return snap.VoiceStreaming || a.previewVoiceWaveform.Peek()
+	return snap.VoiceStreaming
 }
 
 func activeButtonsKey(btns map[atvv.RemoteButton]bool) string {
@@ -75,7 +65,8 @@ func (a *App) pageHome(c *ui.Context) {
 	stageCtrl := a.stage3D()
 	stageCtrl.MarkDirty()
 
-	ui.Column().
+	var homeEl ui.Element
+	ui.Column().Ref(&homeEl).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
@@ -109,7 +100,7 @@ func (a *App) pageHome(c *ui.Context) {
 				}, 0)
 			} else if voiceActive {
 				p.FillRadialGradient(r, ui.RadialGradient{
-					Center: ui.Point{X: 0.50, Y: 0.72},
+					Center: ui.Point{X: 0.50, Y: 0.48},
 					Radius: max(r.W, r.H) * 0.40,
 					Stops: []ui.GradientStop{
 						{Color: colorHomeStudioVoiceHalo, At: 0},
@@ -136,7 +127,7 @@ func (a *App) pageHome(c *ui.Context) {
 						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 							ui.Box().Style(stDotBase, s.Background(func() s.Color {
 								snap := a.snap.Get()
-								if !a.previewUnpaired.Get() && (snap.AdapterState == ble.AdapterPoweredOff || snap.AdapterState == ble.AdapterUnauthorized || snap.AdapterState == ble.AdapterUnsupported) {
+								if snap.AdapterState == ble.AdapterPoweredOff || snap.AdapterState == ble.AdapterUnauthorized || snap.AdapterState == ble.AdapterUnsupported {
 									return colorDangerFg
 								}
 								return colorMiOrange
@@ -144,15 +135,13 @@ func (a *App) pageHome(c *ui.Context) {
 							ui.Text(func() string {
 								snap := a.snap.Get()
 								lang := a.lang()
-								if !a.previewUnpaired.Get() {
-									switch snap.AdapterState {
-									case ble.AdapterPoweredOff:
-										return tr(lang, "Turn on System Bluetooth", "请开启系统蓝牙")
-									case ble.AdapterUnauthorized:
-										return tr(lang, "Allow Bluetooth Access in System Settings", "请在系统设置中允许蓝牙权限")
-									case ble.AdapterUnsupported:
-										return tr(lang, "Bluetooth Unavailable", "当前设备不支持蓝牙")
-									}
+								switch snap.AdapterState {
+								case ble.AdapterPoweredOff:
+									return tr(lang, "Turn on System Bluetooth", "请开启系统蓝牙")
+								case ble.AdapterUnauthorized:
+									return tr(lang, "Allow Bluetooth Access in System Settings", "请在系统设置中允许蓝牙权限")
+								case ble.AdapterUnsupported:
+									return tr(lang, "Bluetooth Unavailable", "当前设备不支持蓝牙")
 								}
 								return tr(lang, "Hold Home + Menu for 3s to pair", "按住 主页 + 菜单 3 秒配对")
 							}).Style(
@@ -165,9 +154,6 @@ func (a *App) pageHome(c *ui.Context) {
 						ui.Text(func() string {
 							snap := a.snap.Get()
 							lang := a.lang()
-							if a.previewUnpaired.Get() {
-								return tr(lang, "Pairing guidance preview · Orange keys pulsing", "未配对引导预览 · 主页与菜单键脉冲提示")
-							}
 							switch snap.AdapterState {
 							case ble.AdapterPoweredOff:
 								return tr(lang, "Enable Bluetooth in macOS Control Center or System Settings", "请在 macOS 控制中心或系统设置中开启蓝牙")
@@ -304,33 +290,30 @@ func (a *App) pageHome(c *ui.Context) {
 
 			// Targeted reactive wake for 3D stage (0 idle repaints on unrelated snapshots!).
 			type stageWatchKey struct {
-				phase        bridge.LifecyclePhase
-				connected    bool
-				voice        bool
-				activeBtns   string
-				prevUnpaired bool
-				prevWaveform bool
+				phase      bridge.LifecyclePhase
+				connected  bool
+				voice      bool
+				activeBtns string
 			}
 			ui.Watch(func() stageWatchKey {
 				snap := a.snap.Get()
 				return stageWatchKey{
-					phase:        snap.Phase,
-					connected:    snap.ConnectedDevice != nil,
-					voice:        snap.VoiceStreaming,
-					activeBtns:   activeButtonsKey(snap.ActiveButtons),
-					prevUnpaired: a.previewUnpaired.Get(),
-					prevWaveform: a.previewVoiceWaveform.Get(),
+					phase:      snap.Phase,
+					connected:  snap.ConnectedDevice != nil,
+					voice:      snap.VoiceStreaming,
+					activeBtns: activeButtonsKey(snap.ActiveButtons),
 				}
 			}, func(_, _ stageWatchKey) {
 				stageCtrl.MarkDirty()
+				homeEl.Repaint()
 				stageEl.Repaint()
 			})
 
-			// 3. Bottom Quiet Zone: Apple Voice Memos Live Waveform when speaking,
-			// minimal pairing cue ONLY when unpaired; completely empty in Paired idle state!
+			// 3. Bottom Quiet Zone: minimal pairing cue ONLY when unpaired;
+			// completely empty in Paired idle and voice-streaming states so the 3D remote
+			// stays cleanly centered at full stage height.
 			ui.Show(func() bool {
-				snap := a.snap.Get()
-				return a.isHomeVoiceActive(snap) || !a.isHomePaired(snap)
+				return !a.isHomePaired(a.snap.Get())
 			}, func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -338,22 +321,16 @@ func (a *App) pageHome(c *ui.Context) {
 					s.Align(s.Center),
 					s.NoShrink(true),
 				).Children(func() {
-					ui.Show(func() bool {
-						return a.isHomeVoiceActive(a.snap.Get())
-					}, func() {
-						a.homeVoiceWaveformDock()
-					}, func() {
-						ui.Text(func() string {
-							return tr(a.lang(),
-								"Hold Home + Menu for 3s  ·  Drag to inspect",
-								"长按 主页 + 菜单 3 秒配对  ·  拖动可旋转预览",
-							)
-						}).Style(
-							s.FontSize(11.5),
-							s.FontWeight(s.Medium),
-							s.TextColor(colorHomeHintText),
+					ui.Text(func() string {
+						return tr(a.lang(),
+							"Hold Home + Menu for 3s  ·  Drag to inspect",
+							"长按 主页 + 菜单 3 秒配对  ·  拖动可旋转预览",
 						)
-					})
+					}).Style(
+						s.FontSize(11.5),
+						s.FontWeight(s.Medium),
+						s.TextColor(colorHomeHintText),
+					)
 				})
 			})
 		})

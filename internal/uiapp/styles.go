@@ -30,19 +30,17 @@ var (
 	colorAccentFg  = s.LightDark(s.Hex("#0A84FF"), s.Hex("#60A5FA"))
 	colorMutedBg   = s.LightDark(s.Hex("#EFEFF2"), s.Hex("#282C36"))
 
-	// Hardware Studio Stage & Physical Button Medallions (RC003 tactile identity).
-	colorStudioStage       = s.LightDark(s.Hex("#ECEEF2"), s.Hex("#1A1B1E"))
+	// Physical Button Medallions (RC003 tactile identity).
 	colorMedallionSilver   = s.LightDark(s.Hex("#E5E7EB"), s.Hex("#323438"))
 	colorMedallionSilverFg = s.LightDark(s.Hex("#374151"), s.Hex("#E5E7EB"))
 	colorMedallionDark     = s.LightDark(s.Hex("#2A2C30"), s.Hex("#353840"))
 	colorMedallionDarkFg   = s.Hex("#F3F4F6")
 
-	// Tactile Keycap & Hold Pills.
+	// Tactile Keycap Pills (equal-tier styling shared by Single, Double, and Hold).
 	colorKeycapBg          = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#272930"))
 	colorKeycapHoverBg     = s.LightDark(s.Hex("#F8F9FB"), s.Hex("#2F323B"))
 	colorKeycapBorder      = s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(255, 255, 255, 0.14))
 	colorKeycapGhostBorder = s.LightDark(s.RGBA(0, 0, 0, 0.16), s.RGBA(255, 255, 255, 0.16))
-	colorHoldPillBg        = s.LightDark(s.Hex("#F3F4F6"), s.Hex("#262931"))
 	colorRowSelectedBg     = s.LightDark(s.RGBA(10, 132, 255, 0.07), s.RGBA(10, 132, 255, 0.14))
 	colorRowSelectedBar    = s.LightDark(s.Hex("#0A84FF"), s.Hex("#3B82F6"))
 	colorRowHoverBg        = s.LightDark(s.RGBA(0, 0, 0, 0.025), s.RGBA(255, 255, 255, 0.035))
@@ -52,8 +50,6 @@ var (
 	colorRemoteSelected    = s.Hex("#0A84FF")
 	colorRemotePressGlow   = s.Hex("#F97316")
 	colorRemoteVoiceBorder = s.LightDark(s.Hex("#7C6AE6"), s.Hex("#6D5DD3"))
-	colorWaveformBg        = s.LightDark(s.Hex("#F4F5F8"), s.Hex("#16181D"))
-	colorWaveformIdleBar   = s.LightDark(s.Hex("#CBD5E1"), s.Hex("#334155"))
 
 	// Apple Voice Memos–grade live waveform studio palette (waveform-spec.md §1.5).
 	colorWaveStageBg      = s.LightDark(s.Hex("#F8F9FB"), s.Hex("#13151A"))
@@ -77,8 +73,6 @@ var (
 	colorHomeStudioWarmHalo  = s.LightDark(s.RGBA(255, 105, 0, 0.085), s.RGBA(255, 122, 26, 0.11))
 	colorHomeStudioVoiceHalo = s.LightDark(s.RGBA(255, 59, 48, 0.065), s.RGBA(255, 69, 58, 0.09))
 	colorHomeHintText        = s.LightDark(s.RGBA(0, 0, 0, 0.34), s.RGBA(255, 255, 255, 0.34))
-	colorHomeDockBg          = s.LightDark(s.RGBA(255, 255, 255, 0.90), s.RGBA(26, 28, 34, 0.92))
-	colorHomeDockShadow      = s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(0, 0, 0, 0.38))
 
 	// Activity heatmap 5 intensity levels.
 	colorHeat0 = s.LightDark(s.Hex("#EBEDF0"), s.Hex("#242933"))
@@ -403,13 +397,10 @@ var (
 		s.Gap(12),
 	)
 
-	// Studio pedestal & interactive 3D remote hotspots.
+	// Frameless 3D remote column & interactive hotspots (floats directly on page canvas).
 	stRemoteStudioStage = s.Of(
 		s.NoShrink(true),
 		s.Height(s.Fill),
-		s.Background(colorStudioStage),
-		s.Radius(16),
-		s.Overflow(s.Clip),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Padding(12, 0),
@@ -467,7 +458,7 @@ var (
 		s.Radius(999),
 	)
 
-	// Button Mapping tactile keycap pills (equal-tier peer style shared by Single, Double, and Long).
+	// Button Mapping tactile keycap pills (equal-tier peer style shared by Single, Double, and Hold).
 	stKeycapPill = s.Of(
 		s.MinHeight(30),
 		s.Padding(5, 10, 5, 9),
@@ -493,17 +484,6 @@ var (
 		s.BorderColor(colorKeycapGhostBorder),
 		s.Background(s.Transparent),
 		s.Gap(5),
-		s.Align(s.Center),
-		s.NoShrink(true),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
-	)
-
-	stHoldPill = s.Of(
-		s.Padding(3, 7),
-		s.Radius(6),
-		s.Background(colorHoldPillBg),
-		s.Gap(4),
 		s.Align(s.Center),
 		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),

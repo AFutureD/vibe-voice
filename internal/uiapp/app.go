@@ -30,14 +30,6 @@ const (
 	PageSettings   Page = "settings"
 )
 
-type triggerSlot string
-
-const (
-	slotSingle triggerSlot = "single"
-	slotDouble triggerSlot = "double"
-	slotLong   triggerSlot = "long"
-)
-
 // UpdateHooks bridges MyGo's updater plugin and runtime version APIs into uiapp.
 // All fields are optional and nil-safe so headless tests run cleanly without updater.Plugin.
 type UpdateHooks struct {
@@ -114,9 +106,6 @@ type App struct {
 	importFeedbackZH     *ui.Signal[string]
 	importIsError        *ui.Signal[bool]
 	holdTalkActive       *ui.Signal[bool]
-	previewUnpaired      *ui.Signal[bool]
-	previewVoiceWaveform *ui.Signal[bool]
-	previewVoiceStarted  time.Time
 
 	sysLocale string
 }
@@ -150,8 +139,6 @@ func New(ctrl *bridge.Controller, initErr string) *App {
 		importFeedbackZH:     ui.NewSignal(""),
 		importIsError:        ui.NewSignal(false),
 		holdTalkActive:       ui.NewSignal(false),
-		previewUnpaired:      ui.NewSignal(false),
-		previewVoiceWaveform: ui.NewSignal(false),
 	}
 }
 
@@ -187,25 +174,6 @@ func (a *App) stage3D() *Stage3DController {
 		a.stage3dCtrl = NewStage3DController(a.stage3dFactory)
 	}
 	return a.stage3dCtrl
-}
-
-// SetPreviewUnpaired toggles the diagnostic Unpaired Pairing Guidance preview on the Home stage.
-func (a *App) SetPreviewUnpaired(on bool) {
-	a.previewUnpaired.Set(on)
-	if a.stage3dCtrl != nil {
-		a.stage3dCtrl.MarkDirty()
-	}
-}
-
-// SetPreviewVoiceWaveform toggles the diagnostic live Apple Voice Memos waveform preview.
-func (a *App) SetPreviewVoiceWaveform(on bool) {
-	if on {
-		a.previewVoiceStarted = time.Now()
-	}
-	a.previewVoiceWaveform.Set(on)
-	if a.stage3dCtrl != nil {
-		a.stage3dCtrl.MarkDirty()
-	}
 }
 
 // SetUpdateHooks configures optional software-update hooks for the Settings view.
@@ -357,9 +325,10 @@ func (a *App) View() {
 	ui.Shortcut(ui.Cmd, ui.Key5, func() { a.navigateTo(PageStats) })
 	ui.Shortcut(ui.Cmd, ui.Key6, func() { a.navigateTo(PageSettings) })
 
-	// Toast viewport positioned cleanly at bottom-right.
+	// Toast viewport positioned cleanly at bottom-center of the main content area
+	// (24 DIP above bottom edge, offset past the 210 DIP sidebar).
 	ui.ToastViewport(func(v ui.Element) {
-		v.Style(s.AlignSelf(s.End), s.Margin(0, 20, 20, 0))
+		v.Style(s.AlignSelf(s.Center), s.Margin(s.AutoMargin, 0, 24, 210))
 	})
 
 	ui.Row().Style(stRootRow).Children(func() {

@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"xiaomi-remote/internal/atvv"
-	"xiaomi-remote/internal/bridge"
 	"xiaomi-remote/internal/store"
 )
 
@@ -75,14 +74,6 @@ var actionMenuCategories = []string{
 	store.CategoryNavigation,
 	store.CategorySystemMedia,
 	store.CategoryMouse,
-}
-
-var holdModeChoices = []atvv.HoldMode{
-	atvv.HoldOnce,
-	atvv.HoldRepeatSingle,
-	atvv.HoldRepeatLong,
-	atvv.HoldSingleHold,
-	atvv.HoldLongHold,
 }
 
 func buttonMedallionIcon(btn atvv.RemoteButton) *ui.SVG {
@@ -153,74 +144,15 @@ func (a *App) pageMapping(c *ui.Context) {
 		s.Padding(20, 24),
 		s.Gap(14),
 	).Children(func() {
-		// Fixed header bar with Enable Custom Mapping switch, compact Speed toggle, and Restore Defaults
+		// Clean header bar (mapping enable toggle, timing thresholds, and reset live in Settings & Logs).
 		a.pageHeader(
 			"Button Mapping",
 			"按键映射",
 			func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						a.syncedSwitch(
-							a.t("Enable Custom Mapping", "启用自定义映射"),
-							func(snap bridge.Snapshot) bool { return snap.Settings.CustomMappingEnabled },
-							func(on bool) {
-								if a.ctrl != nil {
-									a.ctrl.UpdateSettings(func(cfg *store.Settings) {
-										cfg.CustomMappingEnabled = on
-									})
-								}
-							},
-						)
-						ui.Text(a.t("Enable Custom Mapping", "启用自定义映射")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-					})
-
-					// Compact collapsible Button Speed toggle showing icon + live ms summary
-					speedActive := func() bool { return a.speedExpanded.Get() }
-					ui.ButtonBase().
-						Label(a.t("Button Speed", "按键速度")).
-						Tooltip(a.t("Button Speed", "按键速度")).
-						Style(stChip, s.Padding(5, 9), s.NoShrink(true), s.When(speedActive, stChipActive)).
-						OnClick(func() { a.speedExpanded.Set(!a.speedExpanded.Peek()) }).
-						Children(func() {
-							ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-								kDynIcon(kubaiSliders, 12, func() s.Color {
-									if speedActive() {
-										return colorAccentFg
-									}
-									return s.Palette.TextMuted
-								})
-								ui.Text(func() string {
-									cfg := a.snap.Get().Settings
-									return fmt.Sprintf("%d/%dms", cfg.DoubleClickMs, cfg.LongPressMs)
-								}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.NoWrap(true))
-								kReactiveIcon(func() *ui.SVG {
-									if a.speedExpanded.Get() {
-										return kubaiChevronUp
-									}
-									return kubaiChevronDown
-								}, 11, func() s.Color {
-									if speedActive() {
-										return colorAccentFg
-									}
-									return s.Palette.TextMuted
-								})
-							})
-						})
-
-					ui.ButtonBase().
-						Label(a.t("Restore Defaults", "恢复默认")).
-						Tooltip(a.t("Restore Defaults", "恢复默认")).
-						Style(stActionChipBtn, s.Padding(5, 9)).
-						OnClick(func() {
-							if a.ctrl != nil {
-								a.ctrl.RestoreDefaultMappings()
-								c.Toast(tr(a.langPeek(), "Restored default button mappings", "已恢复默认按键映射"))
-							}
-						}).
-						Children(func() {
-							kIcon(kubaiRotateCcw, 13, s.Palette.TextMuted)
-							ui.Text(a.t("Restore Defaults", "恢复默认")).Style(s.FontSize(12), s.FontWeight(s.Medium))
-						})
+				ui.Show(func() bool {
+					return !a.snap.Get().Settings.CustomMappingEnabled
+				}, func() {
+					ui.Text(a.t("Paused", "已停用")).Style(stPillMuted)
 				})
 			},
 		)
@@ -280,112 +212,13 @@ func (a *App) pageMapping(c *ui.Context) {
 					iconActionButton(kubaiRotateCw, 13, colorWarnFg, a.t("Refresh", "刷新"), func() {
 						if a.ctrl != nil {
 							a.ctrl.RefreshPermissions()
-							c.Toast(tr(a.langPeek(), "Refreshed permissions", "已刷新权限状态"))
 						}
 					})
 				})
 			})
 		})
 
-		// Collapsible Button Speed Panel (single-layer surface, zero card-inside-card)
-		ui.Show(func() bool {
-			return a.speedExpanded.Get()
-		}, func() {
-			ui.Column().Style(stCard, s.Padding(12, 14), s.Gap(10)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Text(a.t("Speed", "速度")).Style(stSectionTitle)
-						ui.Text(func() string {
-							lang := a.lang()
-							snap := a.snap.Get()
-							if snap.HIDActive && isPermissionGranted(snap.Permissions.InputMonitoring) && isPermissionGranted(snap.Permissions.Accessibility) {
-								return tr(lang, "HID Active", "HID 已激活")
-							}
-							return tr(lang, "Permission Needed", "需要权限")
-						}).Style(
-							stPillBase,
-							s.Background(func() s.Color {
-								snap := a.snap.Get()
-								if snap.HIDActive && isPermissionGranted(snap.Permissions.InputMonitoring) && isPermissionGranted(snap.Permissions.Accessibility) {
-									return colorSuccessBg
-								}
-								return colorWarnBg
-							}),
-							s.TextColor(func() s.Color {
-								snap := a.snap.Get()
-								if snap.HIDActive && isPermissionGranted(snap.Permissions.InputMonitoring) && isPermissionGranted(snap.Permissions.Accessibility) {
-									return colorSuccessFg
-								}
-								return colorWarnFg
-							}),
-						)
-					})
-					ui.Button(a.t("Done", "收起")).Style(s.Padding(3, 10)).OnClick(func() {
-						a.speedExpanded.Set(false)
-					})
-				})
-
-				ui.Box().Style(stTwoColGrid).Children(func() {
-					// Double-click window (50-500ms)
-					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-							ui.Text(a.t("Double-Click", "双击")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
-							ui.Text(func() string {
-								return fmt.Sprintf("%d ms", a.snap.Get().Settings.DoubleClickMs)
-							}).Style(stMonoText, s.FontWeight(s.Bold))
-						})
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Button("-50").Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
-								a.stepDoubleClick(-50)
-							})
-							a.syncedStepSlider(
-								a.t("Double-Click", "双击"),
-								50, 500, 50,
-								func(snap bridge.Snapshot) int { return snap.Settings.DoubleClickMs },
-								func(ms int) {
-									if a.ctrl != nil {
-										a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.DoubleClickMs = ms })
-									}
-								},
-							).Style(s.Grow(1), s.MinWidth(0))
-							ui.Button("+50").Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
-								a.stepDoubleClick(50)
-							})
-						})
-					})
-
-					// Long-press threshold (300-1000ms)
-					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-							ui.Text(a.t("Long-Press", "长按")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
-							ui.Text(func() string {
-								return fmt.Sprintf("%d ms", a.snap.Get().Settings.LongPressMs)
-							}).Style(stMonoText, s.FontWeight(s.Bold))
-						})
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Button("-50").Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
-								a.stepLongPress(-50)
-							})
-							a.syncedStepSlider(
-								a.t("Long-Press", "长按"),
-								300, 1000, 50,
-								func(snap bridge.Snapshot) int { return snap.Settings.LongPressMs },
-								func(ms int) {
-									if a.ctrl != nil {
-										a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.LongPressMs = ms })
-									}
-								},
-							).Style(s.Grow(1), s.MinWidth(0))
-							ui.Button("+50").Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
-								a.stepLongPress(50)
-							})
-						})
-					})
-				})
-			})
-		})
-
-		// Split Workspace: Left FIXED 3D Remote Studio Stage | Right Independent Scrollable Hardware-Zone Keycap List
+		// Split Workspace: Left FIXED frameless 3D Remote | Right Independent Scrollable Hardware-Zone Keycap List
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(18), s.Align(s.Stretch)).Children(func() {
 			// Left column (100% FIXED — never scrolls away!)
 			a.remoteSilhouetteView(c, func(btn atvv.RemoteButton) {
@@ -412,7 +245,7 @@ func (a *App) pageMapping(c *ui.Context) {
 									}
 									b := btn
 									if b == atvv.ButtonVoice {
-										a.voiceInfoRow(c, rowRefs[b])
+										a.voiceInfoRow(rowRefs[b])
 									} else {
 										a.buttonKeycapRow(b, rowRefs[b])
 									}
@@ -426,27 +259,9 @@ func (a *App) pageMapping(c *ui.Context) {
 	})
 }
 
-func (a *App) stepDoubleClick(delta int) {
-	if a.ctrl == nil {
-		return
-	}
-	cur := a.snap.Peek().Settings.DoubleClickMs
-	next := min(500, max(50, cur+delta))
-	a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.DoubleClickMs = next })
-}
-
-func (a *App) stepLongPress(delta int) {
-	if a.ctrl == nil {
-		return
-	}
-	cur := a.snap.Peek().Settings.LongPressMs
-	next := min(1000, max(300, cur+delta))
-	a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.LongPressMs = next })
-}
-
-// remoteSilhouetteView renders the Blender 3D RC003 remote centered inside a subtle borderless
-// studio pedestal stage, dynamically sized proportionally so it fits edge-to-edge cleanly
-// across both 1060x758 and 900x620 viewports.
+// remoteSilhouetteView renders the Blender 3D RC003 remote floating framelessly directly
+// on the page canvas, dynamically sized proportionally so it fits cleanly across both
+// 1060x758 and 900x620 viewports.
 func (a *App) remoteSilhouetteView(c *ui.Context, onSelect func(atvv.RemoteButton)) {
 	imgSrc, spec, loadErr := loadRemoteAssets()
 	winSize := c.Size()
@@ -502,14 +317,13 @@ func (a *App) remoteSilhouetteView(c *ui.Context, onSelect func(atvv.RemoteButto
 				if !ok {
 					continue
 				}
-				a.remoteHotspotButton(c, btn, anchor, spec, winSize, onSelect)
+				a.remoteHotspotButton(btn, anchor, spec, winSize, onSelect)
 			}
 		})
 	})
 }
 
 func (a *App) remoteHotspotButton(
-	c *ui.Context,
 	btn atvv.RemoteButton,
 	anchor RemoteAnchor,
 	spec RemoteAnchorSpec,
@@ -574,10 +388,6 @@ func (a *App) remoteHotspotButton(
 		OnClick(func() {
 			if isVoice {
 				a.navigateTo(PageVoice)
-				c.Toast(tr(a.langPeek(),
-					"Voice key is dedicated to Voice Input — opened Voice Input",
-					"语音键固定用于语音输入，已跳转至语音输入设置",
-				))
 				return
 			}
 			if onSelect != nil {
@@ -621,7 +431,7 @@ func (a *App) buttonMedallion(btn atvv.RemoteButton, isPressed func() bool) {
 }
 
 // voiceInfoRow renders the sleek dedicated Voice key row matching the 48px medallion keycap rhythm.
-func (a *App) voiceInfoRow(c *ui.Context, ref *ui.Element) {
+func (a *App) voiceInfoRow(ref *ui.Element) {
 	isPressed := func() bool { return a.snap.Get().ActiveButtons[atvv.ButtonVoice] }
 	ui.Row().
 		Ref(ref).
@@ -653,8 +463,6 @@ func (a *App) voiceInfoRow(c *ui.Context, ref *ui.Element) {
 					s.TextColor(s.Palette.Text),
 					s.SingleLine(true),
 				)
-
-				ui.Text(a.t("Dictation", "语音听写")).Style(stPillMuted)
 			})
 
 			ui.ButtonBase().
@@ -669,10 +477,6 @@ func (a *App) voiceInfoRow(c *ui.Context, ref *ui.Element) {
 				).
 				OnClick(func() {
 					a.navigateTo(PageVoice)
-					c.Toast(tr(a.langPeek(),
-						"Opened Voice Input settings",
-						"已跳转至语音输入设置",
-					))
 				}).
 				Children(func() {
 					ui.Text(a.t("Voice Input", "语音输入")).Style(
@@ -687,10 +491,21 @@ func (a *App) voiceInfoRow(c *ui.Context, ref *ui.Element) {
 }
 
 // buttonKeycapRow renders a tactile 48px hardware-zone mapping row:
-// [2px left selection bar] [28px medallion] [button name] [Primary Keycap + On-demand Double/Long/Hold pills] [quiet '+' cascading menu].
+// [3px floating left accent pill] [28px medallion] [button name] [Single / Double / Hold equal-tier chips] [on-demand '+' button].
 func (a *App) buttonKeycapRow(btn atvv.RemoteButton, ref *ui.Element) {
 	isSelected := func() bool { return a.selectedButton.Get() == btn }
 	isPressed := func() bool { return a.snap.Get().ActiveButtons[btn] }
+	hasDouble := func() bool {
+		cur := a.snap.Get().Settings.ButtonMappings[btn].DoubleClick
+		return cur != "" && cur != "none"
+	}
+	hasHold := func() bool {
+		kind := a.snap.Get().Settings.ButtonMappings[btn].Hold.Kind
+		return kind != "" && kind != atvv.HoldNone
+	}
+	hasUnsetSlot := func() bool {
+		return !hasDouble() || !hasHold()
+	}
 
 	ui.Row().
 		Ref(ref).
@@ -714,7 +529,7 @@ func (a *App) buttonKeycapRow(btn atvv.RemoteButton, ref *ui.Element) {
 			s.When(func() bool { return !isSelected() && !isPressed() }, s.Hover(s.Background(colorRowHoverBg))),
 		).
 		Children(func() {
-			// Refined 3x20 floating vertical pill indicator, vertically centered with left inset so it never clips card corners
+			// Refined 3x20 floating vertical pill indicator, vertically centered with left inset so it never clips card corners.
 			ui.Column().Style(stRowAccentWrap).Children(func() {
 				ui.Box().Style(
 					stRowAccentPill,
@@ -730,7 +545,7 @@ func (a *App) buttonKeycapRow(btn atvv.RemoteButton, ref *ui.Element) {
 				)
 			})
 
-			// Elements 1 & 2: Physical Button Medallion + Button Name (click selects row & highlights 3D remote)
+			// Physical Button Medallion + Button Name (click selects row & highlights 3D remote).
 			ui.ButtonBase().
 				Tooltip(fmt.Sprintf("HID 0x%04X", atvv.ButtonUsage(btn))).
 				Style(
@@ -759,7 +574,7 @@ func (a *App) buttonKeycapRow(btn atvv.RemoteButton, ref *ui.Element) {
 					)
 				})
 
-			// Element 3: Tactile Keycap Pills (Primary + On-Demand Double/Long + Compact Hold indicator)
+			// 3 equal-tier gesture slots: Single Click (always), Double Click (when set), Hold (when set).
 			ui.Row().Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -767,36 +582,23 @@ func (a *App) buttonKeycapRow(btn atvv.RemoteButton, ref *ui.Element) {
 				s.Align(s.Center),
 				s.Wrap(true),
 			).Children(func() {
-				// Primary Single-Click tactile keycap (or dashed ghost chip if disabled)
-				a.primaryKeycapPill(btn)
-
-				// Secondary Double-Click pill (ONLY visible when configured!)
-				ui.Show(func() bool {
-					cur := a.snap.Get().Settings.ButtonMappings[btn].DoubleClick
-					return cur != "" && cur != "none"
-				}, func() {
-					a.secondaryTriggerPill(btn, slotDouble, "2×", "双击", "Double", "双击")
+				a.singleClickChip(btn, func() bool {
+					return hasDouble() || hasHold()
 				})
 
-				// Secondary Long-Press pill (ONLY visible when configured!)
-				ui.Show(func() bool {
-					cur := a.snap.Get().Settings.ButtonMappings[btn].LongPress
-					return cur != "" && cur != "none"
-				}, func() {
-					a.secondaryTriggerPill(btn, slotLong, "Hold", "长按", "Long", "长按")
+				ui.Show(hasDouble, func() {
+					a.doubleClickChip(btn)
 				})
 
-				// Quiet Hold Mode indicator pill (ONLY visible when != HoldOnce!)
-				ui.Show(func() bool {
-					m := a.snap.Get().Settings.ButtonMappings[btn].HoldMode
-					return m != "" && m != atvv.HoldOnce
-				}, func() {
-					a.compactHoldPill(btn)
+				ui.Show(hasHold, func() {
+					a.holdChip(btn)
 				})
 			})
 
-			// Element 4: Right-edge quiet '+' cascading menu button
-			a.rowMoreMenuButton(btn)
+			// Trailing '+' button shown only while Double-Click or Hold is unset.
+			ui.Show(hasUnsetSlot, func() {
+				a.rowAddMenuButton(btn)
+			})
 		})
 }
 
@@ -812,42 +614,7 @@ func (a *App) keycapPrefixLabel(prefixEN, prefixZH string) {
 	})
 }
 
-// keycapPillContent renders the shared peer content inside Single, Double, and Long keycaps:
-// [optional muted trigger prefix + 1px divider] [14px muted Kubai icon] [12.5px primary label] [11px muted chevron].
-func (a *App) keycapPillContent(
-	btn atvv.RemoteButton,
-	slot triggerSlot,
-	showPrefix func() bool,
-	prefixEN, prefixZH string,
-) {
-	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-		if prefixEN != "" || prefixZH != "" {
-			if showPrefix != nil {
-				ui.Show(showPrefix, func() {
-					a.keycapPrefixLabel(prefixEN, prefixZH)
-				})
-			} else {
-				a.keycapPrefixLabel(prefixEN, prefixZH)
-			}
-		}
-		kReactiveIcon(func() *ui.SVG {
-			return actionPresetIcon(currentSlotPreset(a.snap.Get().Settings.ButtonMappings[btn], slot))
-		}, 14, func() s.Color {
-			return s.Palette.TextMuted
-		})
-		ui.Text(func() string {
-			return formatPresetLabel(a.lang(), currentSlotPreset(a.snap.Get().Settings.ButtonMappings[btn], slot))
-		}).Style(
-			s.FontSize(12.5),
-			s.FontWeight(s.Medium),
-			s.TextColor(s.Palette.Text),
-			s.NoWrap(true),
-		)
-		kIcon(kubaiChevronDown, 11, s.Palette.TextMuted)
-	})
-}
-
-func (a *App) primaryKeycapPill(btn atvv.RemoteButton) {
+func (a *App) singleClickChip(btn atvv.RemoteButton, showPrefix func() bool) {
 	labelFn := func() string {
 		lang := a.lang()
 		return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, "Single", "单击"))
@@ -856,31 +623,45 @@ func (a *App) primaryKeycapPill(btn atvv.RemoteButton) {
 		cur := a.snap.Get().Settings.ButtonMappings[btn].SingleClick
 		return cur != "" && cur != "none"
 	}
-	hasPeerTrigger := func() bool {
-		bm := a.snap.Get().Settings.ButtonMappings[btn]
-		return (bm.DoubleClick != "" && bm.DoubleClick != "none") || (bm.LongPress != "" && bm.LongPress != "none")
-	}
 
 	ui.Show(hasAction, func() {
 		ui.ButtonBase().
 			Label(labelFn).
 			Style(stKeycapPill).
 			Menu(func(m *ui.Menu) {
-				a.populateActionMenu(m, btn, slotSingle)
+				a.populateSingleClickMenu(m, btn)
 			}).
 			Children(func() {
-				a.keycapPillContent(btn, slotSingle, hasPeerTrigger, "1×", "单击")
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Show(showPrefix, func() {
+						a.keycapPrefixLabel("Tap", "单击")
+					})
+					kReactiveIcon(func() *ui.SVG {
+						return actionPresetIcon(a.snap.Get().Settings.ButtonMappings[btn].SingleClick)
+					}, 14, func() s.Color {
+						return s.Palette.TextMuted
+					})
+					ui.Text(func() string {
+						return formatPresetLabel(a.lang(), a.snap.Get().Settings.ButtonMappings[btn].SingleClick)
+					}).Style(
+						s.FontSize(12.5),
+						s.FontWeight(s.Medium),
+						s.TextColor(s.Palette.Text),
+						s.NoWrap(true),
+					)
+					kIcon(kubaiChevronDown, 11, s.Palette.TextMuted)
+				})
 			})
 	}, func() {
 		ui.ButtonBase().
 			Label(labelFn).
 			Style(stKeycapGhost).
 			Menu(func(m *ui.Menu) {
-				a.populateActionMenu(m, btn, slotSingle)
+				a.populateSingleClickMenu(m, btn)
 			}).
 			Children(func() {
 				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					ui.Text(a.t("Single", "单击")).Style(
+					ui.Text(a.t("Tap", "单击")).Style(
 						s.FontSize(12),
 						s.FontWeight(s.Medium),
 						s.TextColor(s.Palette.TextMuted),
@@ -892,138 +673,338 @@ func (a *App) primaryKeycapPill(btn atvv.RemoteButton) {
 	})
 }
 
-func (a *App) secondaryTriggerPill(btn atvv.RemoteButton, slot triggerSlot, prefixEN, prefixZH, labelEN, labelZH string) {
+func (a *App) doubleClickChip(btn atvv.RemoteButton) {
 	ui.ButtonBase().
 		Label(func() string {
 			lang := a.lang()
-			return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, labelEN, labelZH))
+			return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, "Double", "双击"))
 		}).
 		Tooltip(func() string {
 			lang := a.lang()
-			cur := currentSlotPreset(a.snap.Get().Settings.ButtonMappings[btn], slot)
-			return fmt.Sprintf("%s · %s", tr(lang, labelEN, labelZH), formatPresetLabel(lang, cur))
+			cur := a.snap.Get().Settings.ButtonMappings[btn].DoubleClick
+			return fmt.Sprintf("%s · %s", tr(lang, "Double-Click", "双击"), formatPresetLabel(lang, cur))
 		}).
 		Style(stKeycapPill).
 		Menu(func(m *ui.Menu) {
-			a.populateActionMenu(m, btn, slot)
+			a.populateDoubleClickMenu(m, btn)
 		}).
 		Children(func() {
-			a.keycapPillContent(btn, slot, nil, prefixEN, prefixZH)
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				a.keycapPrefixLabel("Double", "双击")
+				kReactiveIcon(func() *ui.SVG {
+					return actionPresetIcon(a.snap.Get().Settings.ButtonMappings[btn].DoubleClick)
+				}, 14, func() s.Color {
+					return s.Palette.TextMuted
+				})
+				ui.Text(func() string {
+					return formatPresetLabel(a.lang(), a.snap.Get().Settings.ButtonMappings[btn].DoubleClick)
+				}).Style(
+					s.FontSize(12.5),
+					s.FontWeight(s.Medium),
+					s.TextColor(s.Palette.Text),
+					s.NoWrap(true),
+				)
+				kIcon(kubaiChevronDown, 11, s.Palette.TextMuted)
+			})
 		})
 }
 
-func (a *App) compactHoldPill(btn atvv.RemoteButton) {
+// holdChip renders the equal-tier Hold chip for all 3 HoldKind sub-modes:
+// 1. HoldRepeatSingle: [Hold | ↻ Repeat ▾] / [按住 | ↻ 连发 ▾]
+// 2. HoldTrigger:      [Long | icon Action (↻) ▾] / [长按 | icon 动作 (↻) ▾]
+// 3. HoldKeep:         [Hold Key ▾] / [按住保持 ▾] (same key) or [Hold Key | icon Action ▾] / [按住保持 | icon 动作 ▾] (dedicated)
+func (a *App) holdChip(btn atvv.RemoteButton) {
+	isRepeatSingle := func() bool {
+		return a.snap.Get().Settings.ButtonMappings[btn].Hold.Kind == atvv.HoldRepeatSingle
+	}
+	isTrigger := func() bool {
+		return a.snap.Get().Settings.ButtonMappings[btn].Hold.Kind == atvv.HoldTrigger
+	}
+	isTriggerRepeat := func() bool {
+		h := a.snap.Get().Settings.ButtonMappings[btn].Hold
+		return h.Kind == atvv.HoldTrigger && h.Repeat
+	}
+	isKeep := func() bool {
+		return a.snap.Get().Settings.ButtonMappings[btn].Hold.Kind == atvv.HoldKeep
+	}
+	isKeepDedicated := func() bool {
+		bm := a.snap.Get().Settings.ButtonMappings[btn]
+		return bm.Hold.Kind == atvv.HoldKeep &&
+			bm.Hold.Action != "" && bm.Hold.Action != "none" && bm.Hold.Action != bm.SingleClick
+	}
+
 	ui.ButtonBase().
 		Label(func() string {
 			lang := a.lang()
-			return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, "Hold Mode", "按住模式"))
+			return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, "Hold", "长按"))
 		}).
 		Tooltip(func() string {
 			lang := a.lang()
-			m := a.snap.Get().Settings.ButtonMappings[btn].HoldMode
-			if m == "" {
-				m = atvv.HoldOnce
+			bm := a.snap.Get().Settings.ButtonMappings[btn]
+			switch bm.Hold.Kind {
+			case atvv.HoldRepeatSingle:
+				return fmt.Sprintf("%s · %s", tr(lang, "Hold", "长按"), formatHoldKind(lang, atvv.HoldRepeatSingle))
+			case atvv.HoldTrigger:
+				actionLbl := formatPresetLabel(lang, bm.Hold.Action)
+				if bm.Hold.Repeat {
+					return fmt.Sprintf("%s · %s (%s)", formatHoldKind(lang, atvv.HoldTrigger), actionLbl, tr(lang, "Repeat While Held", "长按持续连发"))
+				}
+				return fmt.Sprintf("%s · %s", formatHoldKind(lang, atvv.HoldTrigger), actionLbl)
+			case atvv.HoldKeep:
+				if bm.Hold.Action != "" && bm.Hold.Action != "none" && bm.Hold.Action != bm.SingleClick {
+					return fmt.Sprintf("%s · %s", formatHoldKind(lang, atvv.HoldKeep), formatPresetLabel(lang, bm.Hold.Action))
+				}
+				return fmt.Sprintf("%s · %s (%s)", formatHoldKind(lang, atvv.HoldKeep), tr(lang, "Hold Tap Key", "保持当前单击键"), formatPresetLabel(lang, bm.EffectiveHoldKeepAction()))
+			default:
+				return tr(lang, "Hold", "长按")
 			}
-			return fmt.Sprintf("%s: %s", tr(lang, "Hold Mode", "按住模式"), formatHoldMode(lang, m))
 		}).
-		Style(stHoldPill).
+		Style(stKeycapPill).
 		Menu(func(m *ui.Menu) {
-			a.populateHoldModeMenu(m, btn)
+			a.populateHoldMenu(m, btn, true)
 		}).
 		Children(func() {
-			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-				kIcon(kubaiRepeat, 11, s.Palette.TextMuted)
-				ui.Text(func() string {
-					m := a.snap.Get().Settings.ButtonMappings[btn].HoldMode
-					if m == "" {
-						m = atvv.HoldOnce
-					}
-					return formatHoldModeShort(a.lang(), m)
-				}).Style(
-					s.FontSize(11),
-					s.FontWeight(s.Medium),
-					s.TextColor(s.Palette.TextMuted),
-					s.NoWrap(true),
-				)
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				// 1. Repeat Tap (HoldRepeatSingle)
+				ui.Show(isRepeatSingle, func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						a.keycapPrefixLabel("Hold", "按住")
+						kIcon(kubaiRepeat, 13, s.Palette.TextMuted)
+						ui.Text(a.t("Repeat", "连发")).Style(
+							s.FontSize(12.5),
+							s.FontWeight(s.Medium),
+							s.TextColor(s.Palette.Text),
+							s.NoWrap(true),
+						)
+					})
+				})
+
+				// 2. Long Press (HoldTrigger)
+				ui.Show(isTrigger, func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						a.keycapPrefixLabel("Long", "长按")
+						kReactiveIcon(func() *ui.SVG {
+							return actionPresetIcon(a.snap.Get().Settings.ButtonMappings[btn].Hold.Action)
+						}, 14, func() s.Color {
+							return s.Palette.TextMuted
+						})
+						ui.Text(func() string {
+							return formatPresetLabel(a.lang(), a.snap.Get().Settings.ButtonMappings[btn].Hold.Action)
+						}).Style(
+							s.FontSize(12.5),
+							s.FontWeight(s.Medium),
+							s.TextColor(s.Palette.Text),
+							s.NoWrap(true),
+						)
+						ui.Show(isTriggerRepeat, func() {
+							kIcon(kubaiRepeat, 12, s.Palette.TextMuted)
+						})
+					})
+				})
+
+				// 3. Hold Key (HoldKeep)
+				ui.Show(isKeep, func() {
+					ui.Show(isKeepDedicated, func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							a.keycapPrefixLabel("Hold Key", "按住保持")
+							kReactiveIcon(func() *ui.SVG {
+								return actionPresetIcon(a.snap.Get().Settings.ButtonMappings[btn].Hold.Action)
+							}, 14, func() s.Color {
+								return s.Palette.TextMuted
+							})
+							ui.Text(func() string {
+								return formatPresetLabel(a.lang(), a.snap.Get().Settings.ButtonMappings[btn].Hold.Action)
+							}).Style(
+								s.FontSize(12.5),
+								s.FontWeight(s.Medium),
+								s.TextColor(s.Palette.Text),
+								s.NoWrap(true),
+							)
+						})
+					}, func() {
+						ui.Text(a.t("Hold Key", "按住保持")).Style(
+							s.FontSize(12.5),
+							s.FontWeight(s.Medium),
+							s.TextColor(s.Palette.Text),
+							s.NoWrap(true),
+						)
+					})
+				})
+
+				kIcon(kubaiChevronDown, 11, s.Palette.TextMuted)
 			})
 		})
 }
 
-func (a *App) rowMoreMenuButton(btn atvv.RemoteButton) {
+func (a *App) rowAddMenuButton(btn atvv.RemoteButton) {
 	ui.ButtonBase().
 		Label(func() string {
 			lang := a.lang()
-			return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, "More", "更多"))
+			return fmt.Sprintf("%s %s", formatButtonName(lang, btn), tr(lang, "Add", "添加"))
 		}).
-		Tooltip(a.t("Configure Double-Click / Long-Press / Hold Mode", "配置双击 / 长按 / 按住模式")).
+		Tooltip(a.t("Add Double-Click or Hold", "添加双击或长按")).
 		Style(stRowPlusBtn).
 		Menu(func(m *ui.Menu) {
 			lang := a.langPeek()
-			m.Submenu(tr(lang, "Double-Click", "双击"), func(sub *ui.Menu) {
-				a.populateActionMenu(sub, btn, slotDouble)
-			})
-			m.Submenu(tr(lang, "Long-Press", "长按"), func(sub *ui.Menu) {
-				a.populateActionMenu(sub, btn, slotLong)
-			})
-			m.Separator()
-			m.Submenu(tr(lang, "Hold Mode", "按住模式"), func(sub *ui.Menu) {
-				a.populateHoldModeMenu(sub, btn)
-			})
+			bm := a.snap.Peek().Settings.ButtonMappings[btn]
+			doubleUnset := bm.DoubleClick == "" || bm.DoubleClick == "none"
+			holdUnset := bm.Hold.Kind == "" || bm.Hold.Kind == atvv.HoldNone
+
+			if doubleUnset {
+				m.Submenu(tr(lang, "Double-Click", "双击"), func(sub *ui.Menu) {
+					a.populateActionCategories(sub, "", func(presetID string) {
+						a.assignDoubleClick(btn, presetID)
+					}, nil)
+				})
+			}
+			if holdUnset {
+				m.Submenu(tr(lang, "Hold", "长按"), func(sub *ui.Menu) {
+					a.populateHoldMenu(sub, btn, false)
+				})
+			}
 		}).
 		Children(func() {
 			kIcon(kubaiPlus, 14, s.Palette.TextMuted)
 		})
 }
 
-func (a *App) populateHoldModeMenu(m *ui.Menu, btn atvv.RemoteButton) {
+func (a *App) populateSingleClickMenu(m *ui.Menu, btn atvv.RemoteButton) {
 	lang := a.langPeek()
-	cur := a.snap.Peek().Settings.ButtonMappings[btn].HoldMode
-	if cur == "" {
-		cur = atvv.HoldOnce
-	}
-	for _, mode := range holdModeChoices {
-		md := mode
-		m.Item(formatHoldMode(lang, md)).
-			Radio(cur == md).
-			OnClick(func() {
-				a.selectedButton.Set(btn)
-				if a.ctrl == nil {
-					return
-				}
-				a.ctrl.UpdateSettings(func(cfg *store.Settings) {
-					bm := cfg.ButtonMappings[btn]
-					bm.HoldMode = md
-					cfg.ButtonMappings[btn] = bm
-				})
-			})
-	}
-}
-
-// populateActionMenu builds a hierarchical cascading menu:
-// Disabled -> Separator -> 4 Category Submenus (Basic Keys, Navigation & Scroll, System & Media, Mouse).
-func (a *App) populateActionMenu(m *ui.Menu, btn atvv.RemoteButton, slot triggerSlot) {
-	lang := a.langPeek()
-	bm := a.snap.Peek().Settings.ButtonMappings[btn]
-	cur := currentSlotPreset(bm, slot)
+	cur := a.snap.Peek().Settings.ButtonMappings[btn].SingleClick
 	isDisabled := cur == "" || cur == "none"
 
 	m.Item(tr(lang, "Disabled", "禁用")).
 		Trailing("—").
 		Checked(isDisabled).
 		OnClick(func() {
-			a.assignButtonSlot(btn, slot, "none")
+			a.assignSingleClick(btn, "none")
+		})
+	m.Separator()
+	a.populateActionCategories(m, cur, func(presetID string) {
+		a.assignSingleClick(btn, presetID)
+	}, nil)
+}
+
+func (a *App) populateDoubleClickMenu(m *ui.Menu, btn atvv.RemoteButton) {
+	lang := a.langPeek()
+	cur := a.snap.Peek().Settings.ButtonMappings[btn].DoubleClick
+
+	m.Item(tr(lang, "Remove Double-Click", "移除双击")).
+		Danger().
+		OnClick(func() {
+			a.assignDoubleClick(btn, "")
+		})
+	m.Separator()
+	a.populateActionCategories(m, cur, func(presetID string) {
+		a.assignDoubleClick(btn, presetID)
+	}, nil)
+}
+
+// populateHoldMenu builds the cascading menu for the 3 Hold sub-modes:
+// 1. Repeat Tap (HoldRepeatSingle)
+// 2. Long Press (HoldTrigger) -> categorized action submenu (+ Repeat While Held toggle when active)
+// 3. Hold Key (HoldKeep) -> Hold Tap Key + separator + holdable categorized action submenus
+// When allowRemove is true (opened from the Hold chip), appends Remove Hold at the bottom.
+func (a *App) populateHoldMenu(m *ui.Menu, btn atvv.RemoteButton, allowRemove bool) {
+	lang := a.langPeek()
+	bm := a.snap.Peek().Settings.ButtonMappings[btn]
+	hasSingle := bm.SingleClick != "" && bm.SingleClick != "none"
+
+	m.Item(formatHoldKind(lang, atvv.HoldRepeatSingle)).
+		Checked(bm.Hold.Kind == atvv.HoldRepeatSingle).
+		Disabled(!hasSingle).
+		OnClick(func() {
+			a.assignHold(btn, store.HoldConfig{Kind: atvv.HoldRepeatSingle})
 		})
 
-	m.Separator()
+	m.Submenu(formatHoldKind(lang, atvv.HoldTrigger), func(sub *ui.Menu) {
+		activeAction := ""
+		if bm.Hold.Kind == atvv.HoldTrigger {
+			activeAction = bm.Hold.Action
+		}
+		a.populateActionCategories(sub, activeAction, func(presetID string) {
+			keepRepeat := bm.Hold.Kind == atvv.HoldTrigger && bm.Hold.Repeat
+			a.assignHold(btn, store.HoldConfig{
+				Kind:   atvv.HoldTrigger,
+				Action: presetID,
+				Repeat: keepRepeat,
+			})
+		}, nil)
+	}).Checked(bm.Hold.Kind == atvv.HoldTrigger)
 
+	if allowRemove && bm.Hold.Kind == atvv.HoldTrigger {
+		m.Item(tr(lang, "Repeat While Held", "长按持续连发")).
+			Checked(bm.Hold.Repeat).
+			OnClick(func() {
+				a.assignHold(btn, store.HoldConfig{
+					Kind:   atvv.HoldTrigger,
+					Action: bm.Hold.Action,
+					Repeat: !bm.Hold.Repeat,
+				})
+			})
+	}
+
+	m.Submenu(formatHoldKind(lang, atvv.HoldKeep), func(sub *ui.Menu) {
+		singlePreset, singleOK := store.FindActionPreset(bm.SingleClick)
+		canHoldSingle := singleOK && hasSingle && singlePreset.SupportsHoldKeep()
+		isSameKeyActive := bm.Hold.Kind == atvv.HoldKeep &&
+			(bm.Hold.Action == "" || bm.Hold.Action == "none" || bm.Hold.Action == bm.SingleClick)
+
+		it := sub.Item(tr(lang, "Hold Tap Key", "保持当前单击键")).
+			Checked(isSameKeyActive).
+			Disabled(!canHoldSingle).
+			OnClick(func() {
+				a.assignHold(btn, store.HoldConfig{Kind: atvv.HoldKeep})
+			})
+		if canHoldSingle && singlePreset.Badge != "" {
+			it.Trailing(singlePreset.Badge)
+		}
+
+		sub.Separator()
+
+		activeDedicated := ""
+		if bm.Hold.Kind == atvv.HoldKeep && bm.Hold.Action != "" && bm.Hold.Action != "none" && bm.Hold.Action != bm.SingleClick {
+			activeDedicated = bm.Hold.Action
+		}
+		a.populateActionCategories(sub, activeDedicated, func(presetID string) {
+			action := presetID
+			if presetID == bm.SingleClick {
+				action = ""
+			}
+			a.assignHold(btn, store.HoldConfig{
+				Kind:   atvv.HoldKeep,
+				Action: action,
+			})
+		}, func(p store.ActionPreset) bool {
+			return p.SupportsHoldKeep()
+		})
+	}).Checked(bm.Hold.Kind == atvv.HoldKeep)
+
+	if allowRemove {
+		m.Separator()
+		m.Item(tr(lang, "Remove Hold", "移除长按")).
+			Danger().
+			OnClick(func() {
+				a.assignHold(btn, store.HoldConfig{Kind: atvv.HoldNone})
+			})
+	}
+}
+
+// populateActionCategories appends the 4 categorized action submenus, optionally filtered by predicate.
+func (a *App) populateActionCategories(m *ui.Menu, activeID string, onSelect func(presetID string), filter func(store.ActionPreset) bool) {
+	lang := a.langPeek()
 	all := store.AllActionPresets()
 	for _, cat := range actionMenuCategories {
 		catID := cat
 		catPresets := make([]store.ActionPreset, 0, 16)
 		for _, p := range all {
-			if p.Category == catID {
-				catPresets = append(catPresets, p)
+			if p.Category != catID {
+				continue
 			}
+			if filter != nil && !filter(p) {
+				continue
+			}
+			catPresets = append(catPresets, p)
 		}
 		if len(catPresets) == 0 {
 			continue
@@ -1037,45 +1018,51 @@ func (a *App) populateActionMenu(m *ui.Menu, btn atvv.RemoteButton, slot trigger
 				}
 				sub.Item(label).
 					Trailing(preset.Badge).
-					Checked(cur == preset.ID).
+					Checked(activeID != "" && activeID == preset.ID).
 					OnClick(func() {
-						a.assignButtonSlot(btn, slot, preset.ID)
+						onSelect(preset.ID)
 					})
 			}
 		})
 	}
 }
 
-func currentSlotPreset(bm store.ButtonMapping, slot triggerSlot) string {
-	switch slot {
-	case slotDouble:
-		return bm.DoubleClick
-	case slotLong:
-		return bm.LongPress
-	default:
-		return bm.SingleClick
+func (a *App) assignSingleClick(btn atvv.RemoteButton, presetID string) {
+	a.selectedButton.Set(btn)
+	if a.ctrl == nil {
+		return
 	}
+	a.ctrl.UpdateSettings(func(cfg *store.Settings) {
+		bm := cfg.ButtonMappings[btn]
+		bm.SingleClick = presetID
+		cfg.ButtonMappings[btn] = bm
+	})
 }
 
-func (a *App) assignButtonSlot(btn atvv.RemoteButton, slot triggerSlot, presetID string) {
+func (a *App) assignDoubleClick(btn atvv.RemoteButton, presetID string) {
 	a.selectedButton.Set(btn)
 	if a.ctrl == nil {
 		return
 	}
 	val := presetID
-	if presetID == "none" && slot != slotSingle {
+	if val == "none" {
 		val = ""
 	}
 	a.ctrl.UpdateSettings(func(cfg *store.Settings) {
 		bm := cfg.ButtonMappings[btn]
-		switch slot {
-		case slotDouble:
-			bm.DoubleClick = val
-		case slotLong:
-			bm.LongPress = val
-		default:
-			bm.SingleClick = val
-		}
+		bm.DoubleClick = val
+		cfg.ButtonMappings[btn] = bm
+	})
+}
+
+func (a *App) assignHold(btn atvv.RemoteButton, hold store.HoldConfig) {
+	a.selectedButton.Set(btn)
+	if a.ctrl == nil {
+		return
+	}
+	a.ctrl.UpdateSettings(func(cfg *store.Settings) {
+		bm := cfg.ButtonMappings[btn]
+		bm.Hold = hold
 		cfg.ButtonMappings[btn] = bm
 	})
 }

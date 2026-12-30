@@ -32,7 +32,6 @@ func (a *App) pageSettings(c *ui.Context) {
 				iconActionButton(kubaiRotateCw, 13, s.Palette.TextMuted, a.t("Refresh", "刷新"), func() {
 					if a.ctrl != nil {
 						a.ctrl.RefreshPermissions()
-						c.Toast(tr(a.langPeek(), "Refreshed permissions", "已刷新权限状态"))
 					}
 				})
 			})
@@ -218,7 +217,162 @@ func (a *App) pageSettings(c *ui.Context) {
 			})
 		})
 
-		// Section 3: Runtime Logs — Canvas header (+ count + copy/clear) -> ONE clean white log surface
+		// Section 3: Button Mapping — single-layer macOS Settings group
+		ui.Column().Style(stSection).Children(func() {
+			ui.Text(a.t("Button Mapping", "按键映射")).Style(stCanvasSectionTitle, s.Padding(0, 2))
+
+			ui.Column().Style(stSurfaceGroup).Children(func() {
+				// Row 1: Custom Mapping toggle
+				ui.Row().Style(s.Width(s.Fill), s.Padding(11, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						kIcon(kubaiGamepad, 15, s.Palette.TextMuted)
+						ui.Text(a.t("Custom Mapping", "启用自定义映射")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+					})
+
+					a.syncedSwitch(
+						a.t("Enable Custom Mapping", "启用自定义映射"),
+						func(snap bridge.Snapshot) bool { return snap.Settings.CustomMappingEnabled },
+						func(on bool) {
+							if a.ctrl != nil {
+								a.ctrl.UpdateSettings(func(cfg *store.Settings) {
+									cfg.CustomMappingEnabled = on
+								})
+							}
+						},
+					)
+				})
+
+				insetDivider(14)
+
+				// Row 2: Double-Click & Long-Press timing thresholds (expandable 300/550ms controls)
+				ui.Column().Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(10)).Children(func() {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							kIcon(kubaiSliders, 15, s.Palette.TextMuted)
+							ui.Text(a.t("Double-Click & Long-Press", "双击与长按阈值")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+						})
+
+						speedActive := func() bool { return a.speedExpanded.Get() }
+						ui.ButtonBase().
+							Label(a.t("Button Speed", "按键速度")).
+							Tooltip(a.t("Double-Click & Long-Press", "双击与长按阈值")).
+							Style(stChip, s.Padding(5, 9), s.NoShrink(true), s.When(speedActive, stChipActive)).
+							OnClick(func() { a.speedExpanded.Set(!a.speedExpanded.Peek()) }).
+							Children(func() {
+								ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+									ui.Text(func() string {
+										cfg := a.snap.Get().Settings
+										return fmt.Sprintf("%d/%dms", cfg.DoubleClickMs, cfg.LongPressMs)
+									}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Font("Menlo"), s.NoWrap(true))
+									kReactiveIcon(func() *ui.SVG {
+										if a.speedExpanded.Get() {
+											return kubaiChevronUp
+										}
+										return kubaiChevronDown
+									}, 11, func() s.Color {
+										if speedActive() {
+											return colorAccentFg
+										}
+										return s.Palette.TextMuted
+									})
+								})
+							})
+					})
+
+					ui.Show(func() bool {
+						return a.speedExpanded.Get()
+					}, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+							ui.Divider()
+							ui.Box().Style(stTwoColGrid).Children(func() {
+								// Double-click window (50-500ms)
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+										ui.Text(a.t("Double-Click", "双击")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+										ui.Text(func() string {
+											return fmt.Sprintf("%d ms", a.snap.Get().Settings.DoubleClickMs)
+										}).Style(stMonoText, s.FontWeight(s.Bold))
+									})
+									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+										ui.Button("-50").Label(a.t("Decrease Double-Click", "减少双击阈值")).Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
+											a.stepDoubleClick(-50)
+										})
+										a.syncedStepSlider(
+											a.t("Double-Click", "双击"),
+											50, 500, 50,
+											func(snap bridge.Snapshot) int { return snap.Settings.DoubleClickMs },
+											func(ms int) {
+												if a.ctrl != nil {
+													a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.DoubleClickMs = ms })
+												}
+											},
+										).Style(s.Grow(1), s.MinWidth(0))
+										ui.Button("+50").Label(a.t("Increase Double-Click", "增加双击阈值")).Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
+											a.stepDoubleClick(50)
+										})
+									})
+								})
+
+								// Long-press threshold (300-1000ms)
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+										ui.Text(a.t("Long-Press", "长按")).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+										ui.Text(func() string {
+											return fmt.Sprintf("%d ms", a.snap.Get().Settings.LongPressMs)
+										}).Style(stMonoText, s.FontWeight(s.Bold))
+									})
+									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+										ui.Button("-50").Label(a.t("Decrease Long-Press", "减少长按阈值")).Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
+											a.stepLongPress(-50)
+										})
+										a.syncedStepSlider(
+											a.t("Long-Press", "长按"),
+											300, 1000, 50,
+											func(snap bridge.Snapshot) int { return snap.Settings.LongPressMs },
+											func(ms int) {
+												if a.ctrl != nil {
+													a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.LongPressMs = ms })
+												}
+											},
+										).Style(s.Grow(1), s.MinWidth(0))
+										ui.Button("+50").Label(a.t("Increase Long-Press", "增加长按阈值")).Style(s.Padding(4, 8), s.NoShrink(true)).OnClick(func() {
+											a.stepLongPress(50)
+										})
+									})
+								})
+							})
+						})
+					})
+				})
+
+				insetDivider(14)
+
+				// Row 3: Restore Defaults
+				ui.Row().Style(s.Width(s.Fill), s.Padding(11, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						kIcon(kubaiRotateCcw, 15, s.Palette.TextMuted)
+						ui.Text(a.t("Restore Defaults", "恢复默认映射")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+					})
+
+					ui.ButtonBase().
+						Label(a.t("Restore Defaults", "恢复默认")).
+						Tooltip(a.t("Restore Defaults", "恢复默认映射")).
+						Style(stActionChipBtn).
+						OnClick(func() {
+							if a.ctrl != nil {
+								a.ctrl.RestoreDefaultMappings()
+								c.Toast(tr(a.langPeek(), "Restored default button mappings", "已恢复默认按键映射"))
+							}
+						}).
+						Children(func() {
+							kIcon(kubaiRotateCcw, 13, s.Palette.TextMuted)
+							ui.Text(a.t("Reset", "恢复默认")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+						})
+				})
+			})
+		})
+
+		// Section 4: Runtime Logs — Canvas header (+ count + copy/clear) -> ONE clean white log surface
 		ui.Column().Style(stSection).Children(func() {
 			ui.Row().Style(stSectionHeaderRow, s.Wrap(true)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -618,48 +772,6 @@ func (a *App) hardwareDiagnosticsRow(c *ui.Context) {
 							ui.Text(a.t("Play 440 Hz Test Tone", "440 Hz 测试音")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 						})
 				})
-
-				// Home stage preview toggles (for verifying Unpaired Pairing Guide & Live Voice Waveform)
-				ui.Row().Style(stWrapRow).Children(func() {
-					ui.ButtonBase().
-						Label(a.t("Preview Unpaired Guide", "预览未配对引导")).
-						Style(stChip, s.Padding(6, 11), s.When(a.previewUnpaired.Get, stChipActive)).
-						OnClick(func() {
-							a.SetPreviewUnpaired(!a.previewUnpaired.Peek())
-						}).
-						Children(func() {
-							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								kDynIcon(kubaiRemote, 13, func() s.Color {
-									if a.previewUnpaired.Get() {
-										return colorAccentFg
-									}
-									return s.Palette.TextMuted
-								})
-								ui.Text(a.t("Preview Unpaired Guide", "预览未配对引导")).Style(s.FontSize(12), s.FontWeight(s.Medium))
-							})
-						})
-
-					ui.ButtonBase().
-						Label(a.t("Simulate Voice Waveform", "模拟语音波形")).
-						Style(stChip, s.Padding(6, 11), s.When(a.previewVoiceWaveform.Get, stChipActive)).
-						OnClick(func() {
-							a.SetPreviewVoiceWaveform(!a.previewVoiceWaveform.Peek())
-						}).
-						Children(func() {
-							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								kDynIcon(kubaiAudioLines, 13, func() s.Color {
-									if a.previewVoiceWaveform.Get() {
-										return colorAccentFg
-									}
-									return s.Palette.TextMuted
-								})
-								ui.Text(a.t("Simulate Voice Waveform", "模拟语音波形")).Style(s.FontSize(12), s.FontWeight(s.Medium))
-							})
-						})
-				})
-
-				// Apple Voice Memos compact waveform monitor preview inside diagnostics
-				a.voiceWaveformMonitor(true)
 			})
 		})
 	})
@@ -762,6 +874,24 @@ func (a *App) langChoiceChip(code, labelEN, labelZH string) {
 		Children(func() {
 			ui.Text(a.t(labelEN, labelZH)).Style(s.FontSize(12))
 		})
+}
+
+func (a *App) stepDoubleClick(delta int) {
+	if a.ctrl == nil {
+		return
+	}
+	cur := a.snap.Peek().Settings.DoubleClickMs
+	next := min(500, max(50, cur+delta))
+	a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.DoubleClickMs = next })
+}
+
+func (a *App) stepLongPress(delta int) {
+	if a.ctrl == nil {
+		return
+	}
+	cur := a.snap.Peek().Settings.LongPressMs
+	next := min(1000, max(300, cur+delta))
+	a.ctrl.UpdateSettings(func(cfg *store.Settings) { cfg.LongPressMs = next })
 }
 
 func logLevelPillStyle(level string) s.Attr {

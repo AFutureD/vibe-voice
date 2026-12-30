@@ -55,6 +55,17 @@ type ActionPreset struct {
 	Click       bool             `json:"click,omitempty"`
 }
 
+// SupportsHoldKeep reports whether this action supports continuous hold-key execution
+// (GestureHoldStart on press/hold, GestureHoldEnd on release).
+func (p ActionPreset) SupportsHoldKeep() bool {
+	switch p.Kind {
+	case ActionKeyStroke, ActionMouseClick, ActionAppSwitcher:
+		return true
+	default:
+		return false
+	}
+}
+
 func ks(code int, cmd, shift, alt, ctrl, fn bool) *macos.KeyStroke {
 	return &macos.KeyStroke{
 		KeyCode: code,
@@ -173,17 +184,17 @@ func clonePreset(p ActionPreset) ActionPreset {
 // DefaultButtonMappings returns the authentic default button mappings for all 12 ordinary buttons.
 func DefaultButtonMappings() map[atvv.RemoteButton]ButtonMapping {
 	return map[atvv.RemoteButton]ButtonMapping{
-		atvv.ButtonPower:   {SingleClick: "esc", HoldMode: atvv.HoldOnce},
-		atvv.ButtonUp:      {SingleClick: "arrow_up", HoldMode: atvv.HoldRepeatSingle},
-		atvv.ButtonDown:    {SingleClick: "arrow_down", HoldMode: atvv.HoldRepeatSingle},
-		atvv.ButtonLeft:    {SingleClick: "arrow_left", HoldMode: atvv.HoldRepeatSingle},
-		atvv.ButtonRight:   {SingleClick: "arrow_right", HoldMode: atvv.HoldRepeatSingle},
-		atvv.ButtonOK:      {SingleClick: "return", HoldMode: atvv.HoldOnce},
-		atvv.ButtonBack:    {SingleClick: "delete", HoldMode: atvv.HoldRepeatSingle},
-		atvv.ButtonHome:    {SingleClick: "show_desktop", HoldMode: atvv.HoldOnce},
-		atvv.ButtonMenu:    {SingleClick: "context_menu", HoldMode: atvv.HoldOnce},
-		atvv.ButtonTV:      {SingleClick: "app_switcher", HoldMode: atvv.HoldOnce},
-		atvv.ButtonVolUp:   {SingleClick: "volume_up", HoldMode: atvv.HoldRepeatSingle},
-		atvv.ButtonVolDown: {SingleClick: "volume_down", HoldMode: atvv.HoldRepeatSingle},
+		atvv.ButtonPower:   {SingleClick: "esc", Hold: HoldConfig{Kind: atvv.HoldNone}},
+		atvv.ButtonUp:      {SingleClick: "arrow_up", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
+		atvv.ButtonDown:    {SingleClick: "arrow_down", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
+		atvv.ButtonLeft:    {SingleClick: "arrow_left", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
+		atvv.ButtonRight:   {SingleClick: "arrow_right", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
+		atvv.ButtonOK:      {SingleClick: "return", Hold: HoldConfig{Kind: atvv.HoldNone}},
+		atvv.ButtonBack:    {SingleClick: "delete", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
+		atvv.ButtonHome:    {SingleClick: "show_desktop", Hold: HoldConfig{Kind: atvv.HoldNone}},
+		atvv.ButtonMenu:    {SingleClick: "context_menu", Hold: HoldConfig{Kind: atvv.HoldNone}},
+		atvv.ButtonTV:      {SingleClick: "app_switcher", Hold: HoldConfig{Kind: atvv.HoldNone}},
+		atvv.ButtonVolUp:   {SingleClick: "volume_up", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
+		atvv.ButtonVolDown: {SingleClick: "volume_down", Hold: HoldConfig{Kind: atvv.HoldRepeatSingle}},
 	}
 }

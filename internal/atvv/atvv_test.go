@@ -556,29 +556,73 @@ func (s *fakeScheduler) Advance(d time.Duration) {
 	}
 }
 
+func TestIsValidHoldKind(t *testing.T) {
+	for _, k := range []HoldKind{HoldNone, HoldRepeatSingle, HoldTrigger, HoldKeep} {
+		if !IsValidHoldKind(k) {
+			t.Fatalf("expected %q to be valid HoldKind", k)
+		}
+	}
+	for _, k := range []HoldKind{"", "once", "repeat_long", "single_hold", "long_hold", "invalid"} {
+		if IsValidHoldKind(k) {
+			t.Fatalf("expected %q to be invalid HoldKind", k)
+		}
+	}
+}
+
 func TestGestureRecognizerAllModes(t *testing.T) {
 	sched := newFakeScheduler()
 	var events []GestureEvent
-	modes := map[RemoteButton]HoldMode{
-		ButtonOK:    HoldOnce,
-		ButtonVolUp: HoldRepeatSingle,
-		ButtonMenu:  HoldRepeatLong,
-		ButtonLeft:  HoldSingleHold,
-		ButtonRight: HoldLongHold,
+
+	kinds := map[RemoteButton]HoldKind{
+		ButtonPower:   HoldNone,
+		ButtonOK:      HoldNone,
+		ButtonVolUp:   HoldRepeatSingle,
+		ButtonUp:      HoldRepeatSingle,
+		ButtonMenu:    HoldTrigger,
+		ButtonHome:    HoldTrigger,
+		ButtonLeft:    HoldKeep,
+		ButtonRight:   HoldKeep,
+		ButtonBack:    HoldKeep,
+	}
+	repeats := map[RemoteButton]bool{
+		ButtonHome: true,
+	}
+	immediates := map[RemoteButton]bool{
+		ButtonLeft: true,
+	}
+	doubles := map[RemoteButton]bool{
+		ButtonOK:    true,
+		ButtonUp:    true,
+		ButtonMenu:  true,
+		ButtonRight: true,
 	}
 
 	g := NewGestureRecognizer(GestureConfig{
-		DoubleClickDelay: 200 * time.Millisecond,
-		LongPressDelay:   500 * time.Millisecond,
-		RepeatInterval:   100 * time.Millisecond,
-		HoldModeFor:      func(b RemoteButton) HoldMode { return modes[b] },
-		HasDoubleClick:   func(b RemoteButton) bool { return b == ButtonOK || b == ButtonRight },
-		HasLongPress:     func(b RemoteButton) bool { return b == ButtonOK || b == ButtonMenu },
+		DoubleClickDelay:     200 * time.Millisecond,
+		LongPressDelay:       500 * time.Millisecond,
+		RepeatInterval:       100 * time.Millisecond,
+		HoldKindFor:          func(b RemoteButton) HoldKind { return kinds[b] },
+		HoldRepeatFor:        func(b RemoteButton) bool { return repeats[b] },
+		HoldKeepImmediateFor: func(b RemoteButton) bool { return immediates[b] },
+		HasDoubleClick:       func(b RemoteButton) bool { return doubles[b] },
 	}, sched, func(ev GestureEvent) {
 		events = append(events, ev)
 	})
 
-	// 1. SingleClick on OK (waits DoubleClickDelay)
+	// 1a. HoldNone without DoubleClick: fires SingleClick on Release even after holding >= LongPressDelay.
+	events = nil
+	g.Press(ButtonPower)
+	sched.Advance(700 * time.Millisecond)
+	if len(events) != 0 {
+		t.Fatalf("HoldNone should not fire while held, got %v", events)
+	}
+	g.Release(ButtonPower)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonPower, Kind: GestureSingleClick}) {
+		t.Fatalf("HoldNone release got %v, want single click", events)
+	}
+
+	// 1b. HoldNone with DoubleClick: SingleClick waits DoubleClickDelay.
+	events = nil
 	g.Press(ButtonOK)
 	sched.Advance(50 * time.Millisecond)
 	g.Release(ButtonOK)
@@ -587,68 +631,258 @@ func TestGestureRecognizerAllModes(t *testing.T) {
 	}
 	sched.Advance(200 * time.Millisecond)
 	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonOK, Kind: GestureSingleClick}) {
-		t.Fatalf("expected single click, got %v", events)
+		t.Fatalf("expected single click after delay, got %v", events)
 	}
 
-	// 2. DoubleClick on OK
+	// 1c. HoldNone with DoubleClick: DoubleClick completes on second press.
 	events = nil
 	g.Press(ButtonOK)
 	sched.Advance(40 * time.Millisecond)
 	g.Release(ButtonOK)
 	sched.Advance(100 * time.Millisecond)
 	g.Press(ButtonOK)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonOK, Kind: GestureDoubleClick}) {
+		t.Fatalf("expected double click on second press, got %v", events)
+	}
 	sched.Advance(40 * time.Millisecond)
 	g.Release(ButtonOK)
 	sched.Advance(300 * time.Millisecond)
-	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonOK, Kind: GestureDoubleClick}) {
-		t.Fatalf("expected single double-click event, got %v", events)
+	if len(events) != 1 {
+		t.Fatalf("unexpected extra events after double click release: %v", events)
 	}
 
-	// 3. LongPress on OK
-	events = nil
-	g.Press(ButtonOK)
-	sched.Advance(500 * time.Millisecond)
-	g.Release(ButtonOK)
-	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonOK, Kind: GestureLongPress}) {
-		t.Fatalf("expected long press, got %v", events)
-	}
-
-	// 4. HoldRepeatSingle on VolUp (no double click -> immediate press + repeat ticks)
+	// 2a. HoldRepeatSingle without DoubleClick: quick tap emits SingleClick on Press, nothing on Release.
 	events = nil
 	g.Press(ButtonVolUp)
 	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonVolUp, Kind: GestureSingleClick, Repeat: false}) {
 		t.Fatalf("expected immediate single click on press, got %v", events)
 	}
+	sched.Advance(100 * time.Millisecond)
+	g.Release(ButtonVolUp)
+	sched.Advance(600 * time.Millisecond)
+	if len(events) != 1 {
+		t.Fatalf("quick tap HoldRepeatSingle should not emit on release, got %v", events)
+	}
+
+	// 2b. HoldRepeatSingle without DoubleClick: hold emits immediate + repeat ticks.
+	events = nil
+	g.Press(ButtonVolUp)
 	sched.Advance(750 * time.Millisecond) // 500ms initial + 2*100ms repeats = 3 repeats
 	g.Release(ButtonVolUp)
-	if len(events) != 4 || !events[1].Repeat || !events[2].Repeat || !events[3].Repeat {
+	if len(events) != 4 ||
+		events[0] != (GestureEvent{Button: ButtonVolUp, Kind: GestureSingleClick, Repeat: false}) ||
+		events[1] != (GestureEvent{Button: ButtonVolUp, Kind: GestureSingleClick, Repeat: true}) ||
+		events[2] != (GestureEvent{Button: ButtonVolUp, Kind: GestureSingleClick, Repeat: true}) ||
+		events[3] != (GestureEvent{Button: ButtonVolUp, Kind: GestureSingleClick, Repeat: true}) {
 		t.Fatalf("expected 1 initial + 3 repeats, got %v", events)
 	}
 
-	// 5. HoldRepeatLong on Menu
+	// 2c. HoldRepeatSingle WITH DoubleClick: does NOT emit on Press; early release enters double-click window.
+	events = nil
+	g.Press(ButtonUp)
+	if len(events) != 0 {
+		t.Fatalf("HoldRepeatSingle with DoubleClick must not emit on press, got %v", events)
+	}
+	sched.Advance(100 * time.Millisecond)
+	g.Release(ButtonUp)
+	if len(events) != 0 {
+		t.Fatalf("expected double-click window on early release, got %v", events)
+	}
+	sched.Advance(200 * time.Millisecond)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonUp, Kind: GestureSingleClick}) {
+		t.Fatalf("expected single click after double-click expiry, got %v", events)
+	}
+
+	// 2d. HoldRepeatSingle WITH DoubleClick: double click works.
+	events = nil
+	g.Press(ButtonUp)
+	sched.Advance(40 * time.Millisecond)
+	g.Release(ButtonUp)
+	sched.Advance(80 * time.Millisecond)
+	g.Press(ButtonUp)
+	sched.Advance(40 * time.Millisecond)
+	g.Release(ButtonUp)
+	sched.Advance(300 * time.Millisecond)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonUp, Kind: GestureDoubleClick}) {
+		t.Fatalf("expected double click on HoldRepeatSingle+DoubleClick, got %v", events)
+	}
+
+	// 2e. HoldRepeatSingle WITH DoubleClick: holding >= LongPressDelay emits SingleClick{Repeat:true} + repeat loop.
+	events = nil
+	g.Press(ButtonUp)
+	sched.Advance(750 * time.Millisecond) // 500ms + 2*100ms = 3 repeat events
+	g.Release(ButtonUp)
+	sched.Advance(300 * time.Millisecond)
+	if len(events) != 3 ||
+		events[0] != (GestureEvent{Button: ButtonUp, Kind: GestureSingleClick, Repeat: true}) ||
+		events[1] != (GestureEvent{Button: ButtonUp, Kind: GestureSingleClick, Repeat: true}) ||
+		events[2] != (GestureEvent{Button: ButtonUp, Kind: GestureSingleClick, Repeat: true}) {
+		t.Fatalf("expected 3 repeat single clicks, got %v", events)
+	}
+
+	// 3a. HoldTrigger once (HoldRepeatFor=false, HasDoubleClick=true): early release enters double-click window.
 	events = nil
 	g.Press(ButtonMenu)
-	sched.Advance(720 * time.Millisecond) // 500ms + 2*100ms = 1 long + 2 repeats
+	sched.Advance(200 * time.Millisecond)
 	g.Release(ButtonMenu)
-	if len(events) != 3 || events[0].Kind != GestureLongPress || events[0].Repeat || !events[1].Repeat || !events[2].Repeat {
-		t.Fatalf("expected long + 2 repeats, got %v", events)
+	if len(events) != 0 {
+		t.Fatalf("expected double-click window on early release of HoldTrigger, got %v", events)
+	}
+	sched.Advance(200 * time.Millisecond)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonMenu, Kind: GestureSingleClick}) {
+		t.Fatalf("expected single click after early release delay, got %v", events)
 	}
 
-	// 6. HoldSingleHold on Left
+	// 3b. HoldTrigger once: holding >= LongPressDelay fires GestureHoldTrigger once without repeating.
+	events = nil
+	g.Press(ButtonMenu)
+	sched.Advance(900 * time.Millisecond)
+	g.Release(ButtonMenu)
+	sched.Advance(300 * time.Millisecond)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonMenu, Kind: GestureHoldTrigger, Repeat: false}) {
+		t.Fatalf("expected single HoldTrigger without repeat, got %v", events)
+	}
+
+	// 3c. HoldTrigger repeat (HoldRepeatFor=true, HasDoubleClick=false): early release fires SingleClick.
+	events = nil
+	g.Press(ButtonHome)
+	sched.Advance(200 * time.Millisecond)
+	g.Release(ButtonHome)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonHome, Kind: GestureSingleClick}) {
+		t.Fatalf("expected immediate single click on early release, got %v", events)
+	}
+
+	// 3d. HoldTrigger repeat: holding fires initial HoldTrigger{Repeat:false} then HoldTrigger{Repeat:true} every RepeatInterval.
+	events = nil
+	g.Press(ButtonHome)
+	sched.Advance(720 * time.Millisecond) // 500ms + 2*100ms
+	g.Release(ButtonHome)
+	sched.Advance(300 * time.Millisecond)
+	if len(events) != 3 ||
+		events[0] != (GestureEvent{Button: ButtonHome, Kind: GestureHoldTrigger, Repeat: false}) ||
+		events[1] != (GestureEvent{Button: ButtonHome, Kind: GestureHoldTrigger, Repeat: true}) ||
+		events[2] != (GestureEvent{Button: ButtonHome, Kind: GestureHoldTrigger, Repeat: true}) {
+		t.Fatalf("expected HoldTrigger + 2 repeats, got %v", events)
+	}
+
+	// 4a. HoldKeep immediate (HoldKeepImmediateFor=true): quick tap & long hold emit HoldStart on Press, HoldEnd on Release.
 	events = nil
 	g.HandleButtons([]RemoteButton{ButtonLeft})
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonLeft, Kind: GestureHoldStart}) {
+		t.Fatalf("expected immediate HoldStart on press, got %v", events)
+	}
 	sched.Advance(50 * time.Millisecond)
 	g.HandleButtons(nil)
-	if len(events) != 2 || events[0].Kind != GestureHoldStart || events[1].Kind != GestureHoldEnd {
-		t.Fatalf("expected HoldStart + HoldEnd, got %v", events)
+	if len(events) != 2 || events[1] != (GestureEvent{Button: ButtonLeft, Kind: GestureHoldEnd}) {
+		t.Fatalf("expected HoldEnd on release, got %v", events)
 	}
 
-	// 7. HoldLongHold on Right
+	// 4b. HoldKeep delayed (HoldKeepImmediateFor=false, HasDoubleClick=true): early release enters double-click window.
 	events = nil
 	g.Press(ButtonRight)
-	sched.Advance(520 * time.Millisecond)
+	sched.Advance(200 * time.Millisecond)
 	g.Release(ButtonRight)
-	if len(events) != 2 || events[0].Kind != GestureHoldStart || events[1].Kind != GestureHoldEnd {
-		t.Fatalf("expected long HoldStart + HoldEnd, got %v", events)
+	if len(events) != 0 {
+		t.Fatalf("expected double-click window for delayed HoldKeep early release, got %v", events)
+	}
+	sched.Advance(200 * time.Millisecond)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonRight, Kind: GestureSingleClick}) {
+		t.Fatalf("expected single click after delayed HoldKeep early release, got %v", events)
+	}
+
+	// 4c. HoldKeep delayed (HoldKeepImmediateFor=false, HasDoubleClick=false): early release fires SingleClick immediately.
+	events = nil
+	g.Press(ButtonBack)
+	sched.Advance(200 * time.Millisecond)
+	g.Release(ButtonBack)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonBack, Kind: GestureSingleClick}) {
+		t.Fatalf("expected immediate single click on delayed HoldKeep early release, got %v", events)
+	}
+
+	// 4d. HoldKeep delayed: holding >= LongPressDelay emits HoldStart, release emits HoldEnd.
+	events = nil
+	g.Press(ButtonRight)
+	sched.Advance(499 * time.Millisecond)
+	if len(events) != 0 {
+		t.Fatalf("delayed HoldKeep should not start before LongPressDelay, got %v", events)
+	}
+	sched.Advance(1 * time.Millisecond)
+	if len(events) != 1 || events[0] != (GestureEvent{Button: ButtonRight, Kind: GestureHoldStart}) {
+		t.Fatalf("expected HoldStart at LongPressDelay, got %v", events)
+	}
+	sched.Advance(500 * time.Millisecond)
+	g.Release(ButtonRight)
+	if len(events) != 2 || events[1] != (GestureEvent{Button: ButtonRight, Kind: GestureHoldEnd}) {
+		t.Fatalf("expected HoldEnd on release, got %v", events)
+	}
+}
+
+func TestGestureRecognizerResetEmitsHoldEndAndCancelsTimers(t *testing.T) {
+	sched := newFakeScheduler()
+	var events []GestureEvent
+
+	g := NewGestureRecognizer(GestureConfig{
+		DoubleClickDelay: 200 * time.Millisecond,
+		LongPressDelay:   500 * time.Millisecond,
+		RepeatInterval:   100 * time.Millisecond,
+		HoldKindFor: func(b RemoteButton) HoldKind {
+			switch b {
+			case ButtonLeft, ButtonRight, ButtonBack:
+				return HoldKeep
+			case ButtonHome:
+				return HoldTrigger
+			default:
+				return HoldNone
+			}
+		},
+		HoldRepeatFor: func(b RemoteButton) bool { return b == ButtonHome },
+		HoldKeepImmediateFor: func(b RemoteButton) bool {
+			return b == ButtonLeft
+		},
+		HasDoubleClick: func(b RemoteButton) bool { return b == ButtonOK },
+	}, sched, func(ev GestureEvent) {
+		events = append(events, ev)
+	})
+
+	// 1. Immediate HoldKeep active on ButtonLeft.
+	g.Press(ButtonLeft)
+	// 2. Delayed HoldKeep active on ButtonRight (hold past LongPressDelay).
+	g.Press(ButtonRight)
+	sched.Advance(500 * time.Millisecond)
+	// 3. Delayed HoldKeep NOT yet active on ButtonBack (pending timer).
+	g.Press(ButtonBack)
+	// 4. HoldTrigger pending on ButtonHome.
+	g.Press(ButtonHome)
+	// 5. DoubleClick window pending on ButtonOK.
+	g.Press(ButtonOK)
+	g.Release(ButtonOK)
+
+	events = nil
+	g.Reset()
+
+	// Exactly two HoldEnd events (ButtonLeft and ButtonRight), none for pending timers.
+	if len(events) != 2 {
+		t.Fatalf("expected 2 HoldEnd events from Reset, got %v", events)
+	}
+	gotEnds := map[RemoteButton]bool{}
+	for _, ev := range events {
+		if ev.Kind != GestureHoldEnd {
+			t.Fatalf("expected GestureHoldEnd from Reset, got %v", ev)
+		}
+		gotEnds[ev.Button] = true
+	}
+	if !gotEnds[ButtonLeft] || !gotEnds[ButtonRight] {
+		t.Fatalf("expected HoldEnd for ButtonLeft and ButtonRight, got %v", events)
+	}
+
+	// Advancing time and releasing previously pressed buttons must not emit anything.
+	events = nil
+	sched.Advance(2 * time.Second)
+	g.Release(ButtonLeft)
+	g.Release(ButtonRight)
+	g.Release(ButtonBack)
+	g.Release(ButtonHome)
+	if len(events) != 0 {
+		t.Fatalf("expected no events after Reset + time advance + release, got %v", events)
 	}
 }

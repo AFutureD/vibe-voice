@@ -18,12 +18,35 @@ type SavedRemote struct {
 	LastConnectedAt time.Time        `json:"last_connected_at"`
 }
 
+// HoldConfig defines how a button behaves when pressed and held.
+type HoldConfig struct {
+	Kind   atvv.HoldKind `json:"kind"`
+	Action string        `json:"action,omitempty"`
+	Repeat bool          `json:"repeat,omitempty"`
+}
+
 // ButtonMapping defines the actions bound to a physical remote button.
 type ButtonMapping struct {
-	SingleClick string        `json:"single_click"`
-	DoubleClick string        `json:"double_click,omitempty"`
-	LongPress   string        `json:"long_press,omitempty"`
-	HoldMode    atvv.HoldMode `json:"hold_mode"`
+	SingleClick string     `json:"single_click"`
+	DoubleClick string     `json:"double_click,omitempty"`
+	Hold        HoldConfig `json:"hold,omitempty"`
+}
+
+// EffectiveHoldKeepAction returns the action ID used when Hold.Kind is HoldKeep.
+// If Hold.Action is unset or "none", it falls back to SingleClick.
+func (m ButtonMapping) EffectiveHoldKeepAction() string {
+	if m.Hold.Action != "" && m.Hold.Action != "none" {
+		return m.Hold.Action
+	}
+	return m.SingleClick
+}
+
+// IsImmediateHoldKeep reports whether HoldKeep should start immediately on Press
+// rather than waiting for LongPressDelay.
+func (m ButtonMapping) IsImmediateHoldKeep() bool {
+	return m.Hold.Kind == atvv.HoldKeep &&
+		(m.DoubleClick == "" || m.DoubleClick == "none") &&
+		(m.Hold.Action == "" || m.Hold.Action == "none" || m.Hold.Action == m.SingleClick)
 }
 
 // Settings holds all persistent user preferences and button mappings.
@@ -132,25 +155,7 @@ func (s *Settings) Sanitize() {
 			s.ButtonMappings[btn] = defaults[btn]
 			continue
 		}
-		if m.SingleClick != "" {
-			if _, valid := FindActionPreset(m.SingleClick); !valid {
-				m.SingleClick = defaults[btn].SingleClick
-			}
-		}
-		if m.DoubleClick != "" {
-			if _, valid := FindActionPreset(m.DoubleClick); !valid {
-				m.DoubleClick = ""
-			}
-		}
-		if m.LongPress != "" {
-			if _, valid := FindActionPreset(m.LongPress); !valid {
-				m.LongPress = ""
-			}
-		}
-		if !atvv.IsValidHoldMode(m.HoldMode) {
-			m.HoldMode = defaults[btn].HoldMode
-		}
-		s.ButtonMappings[btn] = m
+		s.ButtonMappings[btn] = normalizeButtonMapping(m, defaults[btn])
 	}
 	// Remove non-ordinary buttons if present.
 	for btn := range s.ButtonMappings {
@@ -158,6 +163,53 @@ func (s *Settings) Sanitize() {
 			delete(s.ButtonMappings, btn)
 		}
 	}
+}
+
+func normalizeButtonMapping(m ButtonMapping, fallback ButtonMapping) ButtonMapping {
+	if m.SingleClick != "" {
+		if _, valid := FindActionPreset(m.SingleClick); !valid {
+			m.SingleClick = fallback.SingleClick
+		}
+	}
+	if m.DoubleClick != "" {
+		if _, valid := FindActionPreset(m.DoubleClick); !valid {
+			m.DoubleClick = ""
+		}
+	}
+
+	if !atvv.IsValidHoldKind(m.Hold.Kind) {
+		m.Hold = HoldConfig{Kind: atvv.HoldNone}
+	}
+	switch m.Hold.Kind {
+	case atvv.HoldNone, atvv.HoldRepeatSingle:
+		m.Hold.Action = ""
+		m.Hold.Repeat = false
+
+	case atvv.HoldTrigger:
+		if m.Hold.Action == "" || m.Hold.Action == "none" {
+			m.Hold = HoldConfig{Kind: atvv.HoldNone}
+		} else if _, valid := FindActionPreset(m.Hold.Action); !valid {
+			m.Hold = HoldConfig{Kind: atvv.HoldNone}
+		}
+
+	case atvv.HoldKeep:
+		m.Hold.Repeat = false
+		if m.Hold.Action != "" {
+			if m.Hold.Action == "none" {
+				m.Hold.Action = ""
+			} else if _, valid := FindActionPreset(m.Hold.Action); !valid {
+				m.Hold.Action = ""
+			}
+		}
+		eff := m.EffectiveHoldKeepAction()
+		if eff == "" || eff == "none" {
+			m.Hold = HoldConfig{Kind: atvv.HoldNone}
+		} else if p, ok := FindActionPreset(eff); !ok || !p.SupportsHoldKeep() {
+			m.Hold = HoldConfig{Kind: atvv.HoldNone}
+		}
+	}
+
+	return m
 }
 
 func isValidVoiceTool(v string) bool {
@@ -389,23 +441,49 @@ func ImportSettingsJSON(base Settings, raw []byte) (Settings, ImportReport, erro
 				} else {
 					cur.DoubleClick = ""
 				}
-				if m.LongPress != "" {
-					if _, ok := FindActionPreset(m.LongPress); ok {
-						cur.LongPress = m.LongPress
-					} else {
-						rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.long_press: unknown preset %q", key, m.LongPress))
-					}
+				if m.Hold.Kind != "" && !atvv.IsValidHoldKind(m.Hold.Kind) {
+					rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.hold.kind: invalid hold kind %q", key, m.Hold.Kind))
 				} else {
-					cur.LongPress = ""
-				}
-				if m.HoldMode != "" {
-					if atvv.IsValidHoldMode(m.HoldMode) {
-						cur.HoldMode = m.HoldMode
-					} else {
-						rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.hold_mode: invalid mode %q", key, m.HoldMode))
+					hold := m.Hold
+					if hold.Kind == "" {
+						hold.Kind = atvv.HoldNone
+					}
+					actionValid := true
+					if hold.Action != "" {
+						if _, ok := FindActionPreset(hold.Action); !ok {
+							rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.hold.action: unknown preset %q", key, hold.Action))
+							hold.Action = ""
+							actionValid = false
+						}
+					}
+					switch hold.Kind {
+					case atvv.HoldNone, atvv.HoldRepeatSingle:
+						cur.Hold = HoldConfig{Kind: hold.Kind}
+					case atvv.HoldTrigger:
+						if !actionValid || hold.Action == "" || hold.Action == "none" {
+							if actionValid {
+								rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.hold.action: trigger requires a valid action", key))
+							}
+						} else {
+							cur.Hold = hold
+						}
+					case atvv.HoldKeep:
+						hold.Repeat = false
+						if hold.Action == "none" {
+							hold.Action = ""
+						}
+						probe := ButtonMapping{SingleClick: cur.SingleClick, DoubleClick: cur.DoubleClick, Hold: hold}
+						eff := probe.EffectiveHoldKeepAction()
+						if eff == "" || eff == "none" {
+							rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.hold: hold_key requires a supported action", key))
+						} else if p, ok := FindActionPreset(eff); !ok || !p.SupportsHoldKeep() {
+							rep.Rejected = append(rep.Rejected, fmt.Sprintf("button_mappings.%s.hold: action %q does not support hold_key", key, eff))
+						} else {
+							cur.Hold = hold
+						}
 					}
 				}
-				next.ButtonMappings[btn] = cur
+				next.ButtonMappings[btn] = normalizeButtonMapping(cur, defaults[btn])
 				importedAny = true
 			}
 			if importedAny {

@@ -40,10 +40,10 @@ const (
 	stageGlowVoiceRGB  uint32 = 0xFF3B30
 )
 
-// StageInput captures the live external hardware/preview state fed into Stage3DController.Step.
+// StageInput captures the live external hardware state fed into Stage3DController.Step.
 type StageInput struct {
 	Connected       bool
-	PairingGuide    bool // true when unpaired/disconnected or previewing unpaired guidance
+	PairingGuide    bool // true when unpaired/disconnected
 	VoiceActive     bool
 	VoiceLevel      float64 // 0..1 normalized voice level for subtle Btn_Voice breathing
 	ActiveButtons   map[atvv.RemoteButton]bool
