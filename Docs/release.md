@@ -14,9 +14,13 @@
 Push tag v<version>
   │
   ▼
-[release] (macos-latest, arm64, single runner)
-  ├─ 校验 tag == v<mygo.json .version> & CHANGELOG.md 存在 ## <version> 章节
-  ├─ 创建 GitHub Draft Release
+[prepare-release] (macos-latest)
+  ├─ 校验 tag == v<mygo.json .version>
+  ├─ 校验 CHANGELOG.md 存在 ## <version> 章节
+  └─ 创建 GitHub Draft Release
+  │
+  ▼
+[build-macos] (macos-latest, arm64)
   ├─ 原生模块检查 + mygo vet + go test -race
   ├─ 导入 Developer ID .p12 证书到临时 Keychain + 配置 notarytool (.p8)
   ├─ go tool mygo build -platform darwin/arm64 -sign "$SIGNING_IDENTITY" -upload
@@ -25,7 +29,10 @@ Push tag v<version>
   │    ├─ 生成 .dmg / .tar.gz / 最近 3 版 bsdiff .delta 增量补丁
   │    ├─ 使用 MYGO_UPDATER_PRIVATE_KEY 计算 Ed25519 signature & signature2
   │    └─ 生成并上传 update-darwin-arm64.json / install.sh / SHA256SUMS 至 Draft Release
-  ├─ 本地安全复核：codesign --verify / spctl --assess / xcrun stapler validate
+  └─ 本地安全复核：codesign --verify / spctl --assess / xcrun stapler validate
+  │
+  ▼
+[publish] (macos-latest)
   └─ 自动取消 Draft 正式发布（tag 含 "-" 时自动标记为 Prerelease）
 ```
 
@@ -141,7 +148,7 @@ Push tag v<version>
 
 > [!IMPORTANT]
 > - `mygo build` 会自动提取 `CHANGELOG.md` 中该版本的 Markdown 内容并写入 `update-darwin-arm64.json` 的 `notes` 字段，**应用内更新弹窗会直接向用户渲染这段变更日志**，请保持措辞清晰、面向用户。
-> - 如果 `CHANGELOG.md` 中缺少对应的 `## <version>` 标题，CI 的 tag/changelog 校验步骤会直接报错拦截，中止发版。
+> - 如果 `CHANGELOG.md` 中缺少对应的 `## <version>` 标题，CI 的 `prepare-release` 阶段会直接报错拦截，中止发版。
 
 ### 步骤 3：本地预检
 
@@ -181,7 +188,7 @@ git tag -a v0.2.0-beta.1 -m "Release v0.2.0-beta.1"
 git push origin v0.2.0-beta.1
 ```
 
-`release.yml` 的发布步骤会自动检测 `$GITHUB_REF_NAME == *-*`，为该 Release 添加 `--prerelease` 标记：
+`release.yml` 的 `publish` 阶段会自动检测 `$GITHUB_REF_NAME == *-*`，为该 Release 添加 `--prerelease` 标记：
 - 不会覆盖 GitHub 的 `releases/latest` 指针；
 - 面向稳定频道的正式版客户端不会误升级到预发布版本。
 
@@ -189,35 +196,41 @@ git push origin v0.2.0-beta.1
 
 ## 4. CI 流水线阶段说明
 
-发版流水线（[`.github/workflows/release.yml`](../.github/workflows/release.yml)）仅在推送 `v*` 标签时触发（`main` 分支常规推送不触发 CI），全程运行在单个 `macos-latest` Job（`release`，`timeout-minutes: 45`）中，每次发版仅申请一台 macOS Runner，按顺序执行以下阶段：
+发版流水线（[`.github/workflows/release.yml`](../.github/workflows/release.yml)）仅在推送 `v*` 标签时触发（`main` 分支常规推送不触发 CI），由 3 个顺序 Job 组成：
 
-### 4.1 校验标签并创建草稿 Release
+### 4.1 `prepare-release`（Validate tag & create draft release）
 
-1. 读取 `mygo.json` 的 `.version`，校验 `GITHUB_REF_NAME` 必须等于 `v${version}`。
-2. 检查 `CHANGELOG.md` 存在且匹配正则 `^## (\[)?${version_re}(\])?( |$)`。
-3. 若尚无对应 Release，调用 `gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes` 创建草稿 Release（保证后续上传完成前不对用户可见）。
+- **运行环境**：`macos-latest`
+- **关键动作**：
+  1. 读取 `mygo.json` 的 `.version`，校验 `GITHUB_REF_NAME` 必须等于 `v${version}`。
+  2. 检查 `CHANGELOG.md` 存在且匹配正则 `^## (\[)?${version_re}(\])?( |$)`。
+  3. 若尚无对应 Release，调用 `gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes` 创建草稿 Release（保证后续上传完成前不对用户可见）。
 
-### 4.2 构建、签名、公证、上传与复核（macOS arm64）
+### 4.2 `build-macos`（Build, sign, notarize & upload (macOS arm64)）
 
-1. **Verify toolchain, native modules & tests**：打印 `go` / `xcodebuild` / `swift` 版本，运行 `mygo native check ./modules/ble`、`mygo native check ./modules/macos`、`mygo native check ./modules/stage3d`、`mygo vet .` 与 `CGO_ENABLED=0 go test -race -count=1 ./...`。
-2. **Import Developer ID certificate & configure Apple notarization**：
-   - 校验 6 个必填 Secrets 均非空；
-   - 在 `$RUNNER_TEMP/signing.keychain-db` 创建随机密码临时 Keychain 并设为默认，导入 `.p12` 并执行 `security set-key-partition-list -S apple-tool:,apple:` 防止非交互签名弹窗卡死；
-   - 确定 `SIGNING_IDENTITY`（优先使用 `MACOS_SIGNING_IDENTITY`，否则自动解析 `Developer ID Application:`）；
-   - 写入临时 `.p8` 文件（兼容 PEM 原文或 Base64），执行 `xcrun notarytool store-credentials notary` 存入临时 Keychain，随后立即删除明文 `.p12` / `.p8`；
-   - 用 `jq` 将 `.macos.notarize = {keychainProfile: "notary", keychain: $kc}` 临时注入工作区 `mygo.json`。
-3. **Build, sign, notarize & upload macOS arm64 release**：
-   - 执行 `go tool mygo build -platform darwin/arm64 -sign "$SIGNING_IDENTITY" -upload`；
-   - 自动完成构建、代码签名、提交 Apple 公证并等待通过、装订公证票据（Staple）、打包 `.dmg` 与 `.tar.gz`、生成 `.delta` 增量补丁、计算 Ed25519 签名，并将全部产物上传至 Draft Release。
-4. **Verify code signature, Gatekeeper & stapled notarization tickets**：
-   - `codesign --verify --deep --strict --verbose=2 "build/darwin-arm64/Xiaomi Remote.app"`
-   - `spctl --assess --type execute --verbose=4 "build/darwin-arm64/Xiaomi Remote.app"`
-   - `xcrun stapler validate "build/darwin-arm64/Xiaomi Remote.app"`
-   - `xcrun stapler validate build/darwin-arm64/*.dmg`
+- **运行环境**：`macos-latest`（`needs: prepare-release`，`timeout-minutes: 45`）
+- **关键动作**：
+  1. **Verify toolchain, native modules & tests**：打印 `go` / `xcodebuild` / `swift` 版本，运行 `mygo native check ./modules/ble`、`mygo native check ./modules/macos`、`mygo native check ./modules/stage3d`、`mygo vet .` 与 `CGO_ENABLED=0 go test -race -count=1 ./...`。
+  2. **Import Developer ID certificate & configure Apple notarization**：
+     - 校验 6 个必填 Secrets 均非空；
+     - 在 `$RUNNER_TEMP/signing.keychain-db` 创建随机密码临时 Keychain 并设为默认，导入 `.p12` 并执行 `security set-key-partition-list -S apple-tool:,apple:` 防止非交互签名弹窗卡死；
+     - 确定 `SIGNING_IDENTITY`（优先使用 `MACOS_SIGNING_IDENTITY`，否则自动解析 `Developer ID Application:`）；
+     - 写入临时 `.p8` 文件（兼容 PEM 原文或 Base64），执行 `xcrun notarytool store-credentials notary` 存入临时 Keychain，随后立即删除明文 `.p12` / `.p8`；
+     - 用 `jq` 将 `.macos.notarize = {keychainProfile: "notary", keychain: $kc}` 临时注入工作区 `mygo.json`。
+  3. **Build, sign, notarize & upload macOS arm64 release**：
+     - 执行 `go tool mygo build -platform darwin/arm64 -sign "$SIGNING_IDENTITY" -upload`；
+     - 自动完成构建、代码签名、提交 Apple 公证并等待通过、装订公证票据（Staple）、打包 `.dmg` 与 `.tar.gz`、生成 `.delta` 增量补丁、计算 Ed25519 签名，并将全部产物上传至 Draft Release。
+  4. **Verify code signature, Gatekeeper & stapled notarization tickets**：
+     - `codesign --verify --deep --strict --verbose=2 "build/darwin-arm64/Xiaomi Remote.app"`
+     - `spctl --assess --type execute --verbose=4 "build/darwin-arm64/Xiaomi Remote.app"`
+     - `xcrun stapler validate "build/darwin-arm64/Xiaomi Remote.app"`
+     - `xcrun stapler validate build/darwin-arm64/*.dmg`
 
-### 4.3 正式发布（Publish GitHub Release）
+### 4.3 `publish`（Publish GitHub Release）
 
-- 仅在前述全部签名、公证、上传与复核步骤成功后执行 `gh release edit "$GITHUB_REF_NAME" --draft=false`（tag 含 `-` 时自动附加 `--prerelease`），将 Draft Release 正式公开。
+- **运行环境**：`macos-latest`（`needs: build-macos`）
+- **关键动作**：
+  - 仅在 `build-macos` 全部签名/公证/校验成功后执行 `gh release edit "$GITHUB_REF_NAME" --draft=false`（tag 含 `-` 时自动附加 `--prerelease`），将 Draft Release 正式公开。
 
 ---
 
@@ -323,7 +336,7 @@ go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize \
 
 因此发布上线后，**严禁随意更改 `mygo.json` 中的 `identifier`**。
 
-#### Q2：校验步骤报错提示 `CHANGELOG.md` 或 `mygo.json` 版本不匹配
+#### Q2：`prepare-release` 报错提示 `CHANGELOG.md` 或 `mygo.json` 版本不匹配
 
 典型报错：
 - `Tag v0.2.0 does not match mygo.json version v0.1.0`
