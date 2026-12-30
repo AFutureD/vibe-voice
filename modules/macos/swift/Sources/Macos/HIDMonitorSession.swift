@@ -6,6 +6,7 @@ import os
 private let hidLogger = Logger(subsystem: "com.xiaomiremote.macos", category: "hid")
 
 final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
+    private let monitorID = UUID()
     private let stateLock = NSLock()
     private var closed = false
     private var runLoop: CFRunLoop?
@@ -13,9 +14,14 @@ final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
     private var workerThread: Thread?
     private let finishedSemaphore = DispatchSemaphore(value: 0)
     private let reportQueue = DispatchQueue(label: "com.xiaomiremote.macos.hid.report")
+    private let tvSuppressor: TVKeySuppressor?
     private let onReport: @Sendable (HIDReport) -> Void
 
-    private init(onReport: @escaping @Sendable (HIDReport) -> Void) {
+    private init(
+        tvSuppressor: TVKeySuppressor?,
+        onReport: @escaping @Sendable (HIDReport) -> Void
+    ) {
+        self.tvSuppressor = tvSuppressor
         self.onReport = onReport
     }
 
@@ -26,6 +32,7 @@ final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
     static func start(
         vendorID: Int,
         productID: Int,
+        tvSuppressor: TVKeySuppressor? = nil,
         onReport: @escaping @Sendable (HIDReport) -> Void
     ) throws -> HIDMonitorSession {
         guard vendorID >= 0, vendorID <= 0xFFFF, productID >= 0, productID <= 0xFFFF else {
@@ -35,7 +42,7 @@ final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
             throw MacosError.permissionDenied
         }
 
-        let session = HIDMonitorSession(onReport: onReport)
+        let session = HIDMonitorSession(tvSuppressor: tvSuppressor, onReport: onReport)
         let startupSemaphore = DispatchSemaphore(value: 0)
         let resultBox = StartupResultBox()
 
@@ -64,6 +71,7 @@ final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
 
         switch resultBox.get() {
         case .success:
+            tvSuppressor?.registerMonitor(id: session.monitorID, vendorID: vendorID, productID: productID)
             return session
         case .failure(let err):
             throw err
@@ -82,6 +90,8 @@ final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
         let worker = workerThread
         stateLock.unlock()
 
+        tvSuppressor?.unregisterMonitor(id: monitorID)
+
         if let src {
             CFRunLoopSourceSignal(src)
         }
@@ -99,6 +109,19 @@ final class HIDMonitorSession: HIDMonitor, @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return closed
+    }
+
+    fileprivate func notifyTVSuppressorReport(deviceID: String, reportID: UInt32, data: Data) {
+        tvSuppressor?.handleHIDReport(
+            monitorID: monitorID,
+            deviceID: deviceID,
+            reportID: reportID,
+            data: data
+        )
+    }
+
+    fileprivate func notifyTVSuppressorDeviceRemoved(deviceID: String) {
+        tvSuppressor?.handleDeviceRemoved(monitorID: monitorID, deviceID: deviceID)
     }
 
     fileprivate func emitReport(_ report: HIDReport) {
@@ -391,6 +414,7 @@ private final class HIDManagerContext {
     func handleDeviceRemoved(_ device: IOHIDDevice) {
         let key = UnsafeRawPointer(Unmanaged.passUnretained(device).toOpaque())
         guard let tracked = devices.removeValue(forKey: key) else { return }
+        session?.notifyTVSuppressorDeviceRemoved(deviceID: tracked.deviceID)
         teardown(tracked)
     }
 
@@ -398,6 +422,7 @@ private final class HIDManagerContext {
         let all = Array(devices.values)
         devices.removeAll()
         for tracked in all {
+            session?.notifyTVSuppressorDeviceRemoved(deviceID: tracked.deviceID)
             teardown(tracked)
         }
     }
@@ -427,6 +452,7 @@ private final class HIDManagerContext {
         if deduplicationCache.shouldDrop(key: dedupKey, now: now) {
             return
         }
+        session?.notifyTVSuppressorReport(deviceID: deviceID, reportID: reportID, data: data)
         let hidReport = HIDReport(
             deviceID: deviceID,
             productName: productName,

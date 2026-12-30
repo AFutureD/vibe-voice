@@ -6,6 +6,12 @@ func makeHost() throws -> any Host {
 
 final class MacosHost: Host {
     private let audio = AudioOutputManager()
+    private let appSwitcher = AppSwitcherInjector()
+    private let tvSuppressor = TVKeySuppressor()
+
+    deinit {
+        tvSuppressor.shutdown()
+    }
 
     func listOutputDevices() -> [AudioDevice] {
         AudioOutputManager.listOutputDevices()
@@ -40,7 +46,12 @@ final class MacosHost: Host {
         productID: Int,
         onReport: @escaping @Sendable (HIDReport) -> Void
     ) throws -> any HIDMonitor {
-        try HIDMonitorSession.start(vendorID: vendorID, productID: productID, onReport: onReport)
+        try HIDMonitorSession.start(
+            vendorID: vendorID,
+            productID: productID,
+            tvSuppressor: tvSuppressor,
+            onReport: onReport
+        )
     }
 
     func applyVoiceKeyMapping(
@@ -50,21 +61,40 @@ final class MacosHost: Host {
         simulateFnTap: Bool,
         customMappingEnabled: Bool
     ) throws -> Int {
-        try VoiceKeyMapper.applyVoiceKeyMapping(
+        let updated = try VoiceKeyMapper.applyVoiceKeyMapping(
             vendorID: vendorID,
             productID: productID,
             voiceKeyMode: voiceKeyMode,
             simulateFnTap: simulateFnTap,
             customMappingEnabled: customMappingEnabled
         )
+        tvSuppressor.setCustomMappingEnabled(
+            vendorID: vendorID,
+            productID: productID,
+            enabled: customMappingEnabled
+        )
+        return updated
     }
 
     func clearVoiceKeyMapping(vendorID: Int, productID: Int) throws {
+        defer {
+            if vendorID >= 0, vendorID <= 0xFFFF, productID >= 0, productID <= 0xFFFF {
+                tvSuppressor.setCustomMappingEnabled(
+                    vendorID: vendorID,
+                    productID: productID,
+                    enabled: false
+                )
+            }
+        }
         try VoiceKeyMapper.clearVoiceKeyMapping(vendorID: vendorID, productID: productID)
     }
 
     func sendKeyStroke(stroke: KeyStroke) throws {
         try InputInjector.sendKeyStroke(stroke: stroke)
+    }
+
+    func appSwitcherAction(action: String) throws {
+        try appSwitcher.perform(action: action)
     }
 
     func sendVoiceKey(mode: String, down: Bool) throws {

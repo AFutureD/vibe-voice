@@ -52,8 +52,9 @@ enum VoiceKeyMapper {
     // Ordinary remote usages neutralized when custom button mapping is enabled.
     // Intentionally excludes TV (0x0000_0007_0000_0035, Grave/Tilde punctuation key):
     // macOS 15+ silently drops an entire UserKeyMapping table containing a letter or
-    // punctuation source key unless Input Monitoring passes, even though property
-    // readback appears unchanged.
+    // punctuation source key (breaking F5 -> Fn too), even though property readback
+    // appears unchanged. TV's raw kVK_ANSI_Grave delivery is instead suppressed cleanly
+    // at the CGEventTap layer by TVKeySuppressor while custom mapping is active.
     static let ordinaryNeutralizedSourceUsages: [UInt64] = [
         0x0000_0007_0000_0028, // Return / OK
         0x0000_0007_0000_004A, // Home

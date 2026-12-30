@@ -171,3 +171,160 @@ enum InputInjector {
         event.post(tap: .cghidEventTap)
     }
 }
+
+/// Manages a stateful macOS ⌘Tab App Switcher HUD session while keeping Left Command
+/// held across open/next/prev steps and guaranteeing Command release on confirm/cancel/deinit.
+final class AppSwitcherInjector: @unchecked Sendable {
+    private static let keyLeftCommand: CGKeyCode = 55
+    private static let keyLeftShift: CGKeyCode = 56
+    private static let keyTab: CGKeyCode = 48
+    private static let keyEscape: CGKeyCode = 53
+
+    // Left Command + NX_DEVICELCMDKEYMASK (0x000008), and Left Shift + NX_DEVICELSHIFTKEYMASK (0x000002).
+    private static let cmdLeftFlags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x000008)
+    private static let cmdShiftLeftFlags = CGEventFlags(
+        rawValue: CGEventFlags.maskCommand.rawValue | 0x000008 | CGEventFlags.maskShift.rawValue | 0x000002
+    )
+
+    private let lock = NSLock()
+    private var eventSource: CGEventSource?
+    private var isCommandHeld = false
+
+    deinit {
+        releaseCommandIfHeld()
+    }
+
+    func perform(action: String) throws {
+        switch action {
+        case "open", "next", "prev", "confirm", "cancel":
+            break
+        default:
+            throw MacosError.invalidArgument
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        switch action {
+        case "open", "next":
+            guard AXIsProcessTrusted() else {
+                throw MacosError.permissionDenied
+            }
+            let src = ensureEventSourceLocked()
+            let newlyHeld = !isCommandHeld
+            if newlyHeld {
+                try postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: Self.cmdLeftFlags, down: true)
+                isCommandHeld = true
+            }
+            do {
+                try postKeyTapLocked(source: src, keyCode: Self.keyTab, flags: Self.cmdLeftFlags)
+            } catch {
+                if newlyHeld {
+                    isCommandHeld = false
+                    try? postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: [], down: false)
+                }
+                throw error
+            }
+
+        case "prev":
+            guard AXIsProcessTrusted() else {
+                throw MacosError.permissionDenied
+            }
+            let src = ensureEventSourceLocked()
+            let newlyHeld = !isCommandHeld
+            if newlyHeld {
+                try postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: Self.cmdLeftFlags, down: true)
+                isCommandHeld = true
+            }
+            do {
+                try postFlagsLocked(source: src, keyCode: Self.keyLeftShift, flags: Self.cmdShiftLeftFlags, down: true)
+                defer {
+                    try? postFlagsLocked(source: src, keyCode: Self.keyLeftShift, flags: Self.cmdLeftFlags, down: false)
+                }
+                try postKeyTapLocked(source: src, keyCode: Self.keyTab, flags: Self.cmdShiftLeftFlags)
+            } catch {
+                if newlyHeld {
+                    isCommandHeld = false
+                    try? postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: [], down: false)
+                }
+                throw error
+            }
+
+        case "confirm":
+            guard isCommandHeld else {
+                return
+            }
+            isCommandHeld = false
+            guard AXIsProcessTrusted() else {
+                throw MacosError.permissionDenied
+            }
+            let src = ensureEventSourceLocked()
+            try postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: [], down: false)
+
+        case "cancel":
+            guard isCommandHeld else {
+                return
+            }
+            isCommandHeld = false
+            guard AXIsProcessTrusted() else {
+                throw MacosError.permissionDenied
+            }
+            let src = ensureEventSourceLocked()
+            defer {
+                try? postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: [], down: false)
+            }
+            try postKeyTapLocked(source: src, keyCode: Self.keyEscape, flags: Self.cmdLeftFlags)
+
+        default:
+            throw MacosError.invalidArgument
+        }
+    }
+
+    private func releaseCommandIfHeld() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isCommandHeld else { return }
+        isCommandHeld = false
+        guard AXIsProcessTrusted() else { return }
+        let src = ensureEventSourceLocked()
+        try? postFlagsLocked(source: src, keyCode: Self.keyLeftCommand, flags: [], down: false)
+    }
+
+    private func ensureEventSourceLocked() -> CGEventSource? {
+        if let src = eventSource {
+            return src
+        }
+        let created = CGEventSource(stateID: .hidSystemState)
+        eventSource = created
+        return created
+    }
+
+    private func postFlagsLocked(
+        source: CGEventSource?,
+        keyCode: CGKeyCode,
+        flags: CGEventFlags,
+        down: Bool
+    ) throws {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else {
+            throw MacosError.permissionDenied
+        }
+        event.type = .flagsChanged
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func postKeyTapLocked(
+        source: CGEventSource?,
+        keyCode: CGKeyCode,
+        flags: CGEventFlags
+    ) throws {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            throw MacosError.permissionDenied
+        }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+    }
+}

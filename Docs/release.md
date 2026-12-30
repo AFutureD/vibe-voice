@@ -291,19 +291,40 @@ git push origin v0.2.0-beta.1
 
 ### 6.1 本地签名构建（避免 TCC 权限失效）
 
-默认执行 `go tool mygo build -skip-dmg` 会使用 ad-hoc 签名（`-sign "-"`）。由于 ad-hoc 签名没有稳定的证书身份，每次重新编译都会改变应用的 CDHash，导致 macOS TCC 隐私子系统将其判定为全新程序，从而使 **蓝牙（Bluetooth）**、**输入监控（Input Monitoring）**、**辅助功能（Accessibility）** 与 **麦克风（Microphone）** 权限频繁失效。
+> [!IMPORTANT]
+> **强制规则：本地开发编译 `.app` 严禁使用 ad-hoc 签名（不要省略 `-sign`，也不要使用 `-sign "-"`）。**
 
-日常本地打包测试建议使用本机稳定的签名证书构建：
+在 macOS 上，以下两种签名方式都会导致 **蓝牙（Bluetooth）**、**输入监控（Input Monitoring）**、**辅助功能（Accessibility）** 与 **麦克风（Microphone）** 等 TCC 权限失效，迫使用户反复重新授权：
+
+1. **使用 ad-hoc 签名（改变 CDHash）**：省略 `-sign`（`mygo build` 默认回退为 `-sign "-"`）时没有固定证书身份，每次重新编译都会产生新的 CDHash，macOS TCC 子系统会将其判定为全新二进制并丢弃原有授权。
+2. **混用不同类型的证书（改变 Designated Requirement）**：例如本机 `/Applications/Xiaomi Remote.app` 已使用 `Developer ID Application` 证书签名并完成 TCC 授权，若本地开发构建改用 `Apple Development` 证书签名，两者的 Designated Requirement 不一致，TCC 同样会拒绝沿用既有权限。
+
+因此，本地构建请优先使用与正式发版一致的 `Developer ID Application` 证书（或本机唯一固定且已授权的同一张证书）：
 
 ```bash
-# 1. 查看本机可用的代码签名身份
+# 1. 查看本机钥匙串中可用的代码签名身份（输出包含 40 位 SHA-1 指纹与证书名称）
 security find-identity -v -p codesigning
 
-# 2. 使用 Apple Development 或 Developer ID Application 证书构建（跳过 DMG 与公证）
-go tool mygo build -skip-dmg -skip-notarize -sign "Apple Development: Your Name (YOURTEAMID)"
+# 2. 使用与正式版一致的 Developer ID Application 证书构建（跳过 DMG 与公证以加快本地迭代）
+go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize \
+  -sign "Developer ID Application: Your Name (TEAMID)"
 ```
 
-构建产物位于 `build/darwin-arm64/Xiaomi Remote.app`。使用固定证书后，重新编译覆盖运行可保持 TCC 授权稳定，无需反复在系统设置中删除并重新勾选权限。
+- **钥匙串中存在多张同名（相同 CN）证书时**：直接传入 `security find-identity -v -p codesigning` 输出中对应证书的 40 位 SHA-1 指纹，避免 `codesign` 报歧义错误：
+  ```bash
+  go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "<SHA1>"
+  ```
+- **手动重签与签名校验**：如需对已生成的 `build/darwin-arm64/Xiaomi Remote.app` 重新签名或验证签名完整性：
+  ```bash
+  # 手动使用真实证书或 SHA-1 指纹重签
+  codesign --force --deep --options runtime --timestamp \
+    --sign "<IDENTITY_OR_SHA1>" "build/darwin-arm64/Xiaomi Remote.app"
+
+  # 严格校验签名有效性
+  codesign --verify --deep --strict --verbose=2 "build/darwin-arm64/Xiaomi Remote.app"
+  ```
+
+构建产物位于 `build/darwin-arm64/Xiaomi Remote.app`。始终使用同一张真实证书签名后，反复重新编译并覆盖运行即可保持 TCC 授权稳定不失效。
 
 ### 6.2 常见问题排查
 

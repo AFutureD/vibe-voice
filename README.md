@@ -126,12 +126,16 @@ go tool mygo vet .
 # Run full Go test suite with race detector (no cgo required)
 CGO_ENABLED=0 go test -race ./...
 
-# Build macOS Apple Silicon app bundle & DMG (output in build/)
-go tool mygo build -platform darwin/arm64
+# List available local code signing identities (use the 40-char SHA-1 if duplicate CNs exist)
+security find-identity -v -p codesigning
+
+# Build macOS Apple Silicon .app bundle locally (output in build/darwin-arm64/)
+# Fast local dev build: skip DMG & notarization, and always pass a real -sign identity
+go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "<SIGNING_IDENTITY>"
 ```
 
-> [!NOTE]
-> For local rebuilds that preserve macOS TCC permissions (Bluetooth, Input Monitoring, Accessibility), sign with a stable local certificate instead of ad-hoc signing—see [Docs/release.md](Docs/release.md#61-本地签名构建避免-tcc-权限失效).
+> [!IMPORTANT]
+> **Do NOT use ad-hoc signing** (neither `-sign "-"` nor omitting `-sign`) during local development. Ad-hoc signing changes the app's CDHash on every rebuild and invalidates macOS TCC permissions (Bluetooth, Input Monitoring, Accessibility, Microphone). If a `Developer ID Application` build is already installed and authorized on your Mac, keep using that same `Developer ID Application` certificate identity (rather than switching to `Apple Development`) so the Designated Requirement matches. See [Docs/release.md](Docs/release.md#61-本地签名构建避免-tcc-权限失效) for full signing & verification steps.
 
 ---
 

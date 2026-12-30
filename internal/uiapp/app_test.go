@@ -351,6 +351,7 @@ func (h *fakeHost) SendKeyStroke(stroke macos.KeyStroke) error {
 	return nil
 }
 
+func (h *fakeHost) AppSwitcherAction(action string) error     { return nil }
 func (h *fakeHost) SendVoiceKey(mode string, down bool) error { return nil }
 func (h *fakeHost) SendMediaKey(kind string) error            { return nil }
 func (h *fakeHost) MoveMouse(dx, dy int) error                { return nil }
@@ -1945,15 +1946,16 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 	tt.SetLocale("en-US")
 	tt.Frame()
 
-	// 1. Default zero TitleBar (e.g. headless / full-screen): sidebar still reserves >= 38 DIP clearance.
+	// 1. Default zero TitleBar (e.g. headless / full-screen): sidebar uses compact 16 DIP top inset
+	// instead of leaving an oversized void when traffic lights are hidden.
 	brandRect, ok := tt.Find("Xiaomi Remote")
 	if !ok {
 		t.Fatalf("expected Xiaomi Remote brand title in sidebar")
 	}
-	if brandRect.Y < 38 {
-		t.Fatalf("expected brand title below min 38 DIP clearance, got Y=%.1f", brandRect.Y)
+	if brandRect.Y < 16 || brandRect.Y > 24 {
+		t.Fatalf("expected brand title near compact 16 DIP full-screen inset, got Y=%.1f", brandRect.Y)
 	}
-	if !tt.DragRegionAt(ui.Point{X: 120, Y: 16}) {
+	if !tt.DragRegionAt(ui.Point{X: 120, Y: 10}) {
 		t.Fatalf("expected sidebar top clearance to be a window drag region")
 	}
 	if !tt.DragRegionAt(ui.Point{X: 560, Y: 14}) {
@@ -1963,19 +1965,21 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 		t.Fatalf("expected PageHome 3D remote stage center NOT to be a window drag region")
 	}
 
-	// 2. macOS TitleBarHiddenInset metrics (e.g. Tahoe Height=52, Bottom=33, Left=78):
-	// sidebar clearance expands reactively so Xiaomi Remote sits comfortably below traffic lights.
-	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 33, ControlsLeft: 19})
+	// 2. macOS TitleBarHiddenInset metrics (e.g. macOS 26/27 Height=66, Bottom=33, Left=79):
+	// sidebar clearance anchors to TitleBar.Bottom (+12 DIP) instead of inflating to the empty
+	// 66 DIP NSToolbar band, so Xiaomi Remote sits crisply below the traffic lights without
+	// overlapping them and the top region remains draggable.
+	tt.SetTitleBar(ui.TitleBar{Height: 66, Left: 79, Bottom: 33, ControlsLeft: 19})
 	tt.Frame()
 	brandRectInset, ok := tt.Find("Xiaomi Remote")
 	if !ok {
 		t.Fatalf("expected Xiaomi Remote brand title after SetTitleBar")
 	}
-	if brandRectInset.Y < 52 {
-		t.Fatalf("expected brand title at Y >= 52 DIP under TitleBarHiddenInset, got Y=%.1f", brandRectInset.Y)
+	if brandRectInset.Y < 45 {
+		t.Fatalf("expected brand title at Y >= 45 DIP (Bottom 33 + 12) under TitleBarHiddenInset, got Y=%.1f", brandRectInset.Y)
 	}
-	if brandRectInset.Y <= 33+10 {
-		t.Fatalf("expected generous breathing room below traffic lights (Bottom=33), got Y=%.1f", brandRectInset.Y)
+	if brandRectInset.Y >= 54 {
+		t.Fatalf("expected tightened gap below traffic lights (not inflated to Height=66), got Y=%.1f", brandRectInset.Y)
 	}
 	if !tt.DragRegionAt(ui.Point{X: 140, Y: 24}) {
 		t.Fatalf("expected sidebar clearance beside traffic lights to be draggable")
@@ -1996,6 +2000,18 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 		t.Fatalf("expected double-clicking right top drag strip to fire TitleBarDoubleClick: before=%d after=%d", dblBefore, tt.TitleBarDoubleClicks())
 	}
 
+	// 2b. macOS Sequoia TitleBarHiddenInset metrics (Height=52, Bottom=33, Left=78):
+	// stays consistently anchored at Bottom+12 without inflating to Height=52.
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 33, ControlsLeft: 19})
+	tt.Frame()
+	brandRectSeq, ok := tt.Find("Xiaomi Remote")
+	if !ok {
+		t.Fatalf("expected Xiaomi Remote brand title after Sequoia SetTitleBar")
+	}
+	if brandRectSeq.Y < 45 || brandRectSeq.Y >= 52 {
+		t.Fatalf("expected brand title tightly below Bottom=33 (45 <= Y < 52), got Y=%.1f", brandRectSeq.Y)
+	}
+
 	// 3. Compact TitleBar where Bottom+12 > Height: clearance still guarantees 12 DIP below traffic lights.
 	tt.SetTitleBar(ui.TitleBar{Height: 28, Left: 70, Bottom: 32, ControlsLeft: 14})
 	tt.Frame()
@@ -2003,8 +2019,8 @@ func TestHiddenInsetTitleBarClearanceAndDragRegions(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected Xiaomi Remote brand title after compact SetTitleBar")
 	}
-	if brandRectCompact.Y < 44 {
-		t.Fatalf("expected brand title at Y >= 44 (Bottom 32 + 12), got Y=%.1f", brandRectCompact.Y)
+	if brandRectCompact.Y < 44 || brandRectCompact.Y >= 52 {
+		t.Fatalf("expected brand title tightly below Bottom=32 (44 <= Y < 52), got Y=%.1f", brandRectCompact.Y)
 	}
 
 	// 4. PageMapping: top 20 DIP overlay + empty header space are draggable, AND header controls

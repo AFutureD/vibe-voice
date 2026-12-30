@@ -309,10 +309,12 @@ type fakeMacOSHost struct {
 	perms             macos.PermissionStatus
 	onCheckPerms      func()
 	openedPanes       []string
-	hidStartErr       error
-	hidStartCount     int
-	sendKeyStrokeErr  error
-	callOrder         []string
+	hidStartErr         error
+	hidStartCount       int
+	sendKeyStrokeErr    error
+	appSwitcherErr      error
+	appSwitcherActions  []string
+	callOrder           []string
 	voiceMappingCalls []voiceKeyMappingCall
 	clearMappingCalls [][2]int
 	voiceMappingCount int
@@ -467,6 +469,30 @@ func (h *fakeMacOSHost) SendKeyStroke(stroke macos.KeyStroke) error {
 	}
 	h.events = append(h.events, hostEvent{kind: "key_stroke", n: stroke.KeyCode})
 	return nil
+}
+
+func (h *fakeMacOSHost) AppSwitcherAction(action string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.appSwitcherErr != nil {
+		return h.appSwitcherErr
+	}
+	h.appSwitcherActions = append(h.appSwitcherActions, action)
+	h.events = append(h.events, hostEvent{kind: "app_switcher", label: action})
+	return nil
+}
+
+func (h *fakeMacOSHost) getAppSwitcherActions() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.appSwitcherActions...)
+}
+
+func (h *fakeMacOSHost) clearEvents() {
+	h.mu.Lock()
+	h.events = nil
+	h.appSwitcherActions = nil
+	h.mu.Unlock()
 }
 
 func (h *fakeMacOSHost) SendVoiceKey(mode string, down bool) error {

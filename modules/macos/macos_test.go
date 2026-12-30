@@ -94,6 +94,16 @@ func TestHostCatalogPermissionsAndValidation(t *testing.T) {
 	if err := host.SendKeyStroke(macos.KeyStroke{KeyCode: -1}); !errors.Is(err, macos.ErrInvalidArgument) {
 		t.Errorf("SendKeyStroke(KeyCode:-1) = %v, want %v", err, macos.ErrInvalidArgument)
 	}
+	if err := host.AppSwitcherAction("invalid"); !errors.Is(err, macos.ErrInvalidArgument) {
+		t.Errorf("AppSwitcherAction(\"invalid\") = %v, want %v", err, macos.ErrInvalidArgument)
+	}
+	// Idempotent no-op when Command is not held.
+	if err := host.AppSwitcherAction("cancel"); err != nil {
+		t.Errorf("AppSwitcherAction(\"cancel\") when idle = %v, want nil", err)
+	}
+	if err := host.AppSwitcherAction("confirm"); err != nil {
+		t.Errorf("AppSwitcherAction(\"confirm\") when idle = %v, want nil", err)
+	}
 	if _, err := host.StartHIDMonitor(-1, 0, func(macos.HIDReport) {}); !errors.Is(err, macos.ErrInvalidArgument) {
 		t.Errorf("StartHIDMonitor(-1, 0) = %v, want %v", err, macos.ErrInvalidArgument)
 	}
@@ -108,17 +118,32 @@ func TestHostCatalogPermissionsAndValidation(t *testing.T) {
 		}
 	} else {
 		// With InputMonitoring granted, opening and closing a monitor on a non-existent VID/PID
-		// exercises IOHIDManager setup, .commonModes scheduling, timestamp callback registration, and teardown.
+		// exercises IOHIDManager setup, .commonModes scheduling, timestamp callback registration,
+		// TVKeySuppressor custom-mapping toggle lifecycle, and teardown.
 		mon, err := host.StartHIDMonitor(0xFFFE, 0xFFFE, func(macos.HIDReport) {})
 		if err != nil {
 			t.Errorf("StartHIDMonitor(0xFFFE, 0xFFFE) with InputMonitoring granted failed: %v", err)
-		} else if err := mon.Close(); err != nil {
-			t.Errorf("HIDMonitor.Close() failed: %v", err)
+		} else {
+			if _, err := host.ApplyVoiceKeyMapping(0xFFFE, 0xFFFE, "fn", false, true); err != nil {
+				t.Errorf("ApplyVoiceKeyMapping(0xFFFE, 0xFFFE, custom=true) failed: %v", err)
+			}
+			if _, err := host.ApplyVoiceKeyMapping(0xFFFE, 0xFFFE, "fn", false, false); err != nil {
+				t.Errorf("ApplyVoiceKeyMapping(0xFFFE, 0xFFFE, custom=false) failed: %v", err)
+			}
+			if err := host.ClearVoiceKeyMapping(0xFFFE, 0xFFFE); err != nil {
+				t.Errorf("ClearVoiceKeyMapping(0xFFFE, 0xFFFE) failed: %v", err)
+			}
+			if err := mon.Close(); err != nil {
+				t.Errorf("HIDMonitor.Close() failed: %v", err)
+			}
 		}
 	}
 	if perms.Accessibility != "granted" {
 		if err := host.SendKeyStroke(macos.KeyStroke{KeyCode: 0}); !errors.Is(err, macos.ErrPermissionDenied) {
 			t.Errorf("SendKeyStroke without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
+		}
+		if err := host.AppSwitcherAction("open"); !errors.Is(err, macos.ErrPermissionDenied) {
+			t.Errorf("AppSwitcherAction(\"open\") without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)
 		}
 		if err := host.SendVoiceKey("fn", true); !errors.Is(err, macos.ErrPermissionDenied) {
 			t.Errorf("SendVoiceKey without Accessibility = %v, want %v", err, macos.ErrPermissionDenied)

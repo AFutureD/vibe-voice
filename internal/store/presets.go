@@ -11,12 +11,13 @@ import (
 type ActionKind string
 
 const (
-	ActionNone       ActionKind = "none"
-	ActionKeyStroke  ActionKind = "key_stroke"
-	ActionMediaKey   ActionKind = "media_key"
-	ActionMouseMove  ActionKind = "mouse_move"
-	ActionMouseClick ActionKind = "mouse_click"
-	ActionScroll     ActionKind = "scroll"
+	ActionNone        ActionKind = "none"
+	ActionKeyStroke   ActionKind = "key_stroke"
+	ActionMediaKey    ActionKind = "media_key"
+	ActionMouseMove   ActionKind = "mouse_move"
+	ActionMouseClick  ActionKind = "mouse_click"
+	ActionScroll      ActionKind = "scroll"
+	ActionAppSwitcher ActionKind = "app_switcher"
 )
 
 // ActionCategory groups presets in the Button Mapping editor UI.
@@ -106,7 +107,7 @@ var actionPresets = []ActionPreset{
 	// System & Media
 	{ID: "show_desktop", Category: CategorySystemMedia, LabelEN: "Show Desktop", LabelZH: "显示桌面", Badge: "Fn F11", Kind: ActionKeyStroke, KeyStroke: ks(103, false, false, false, false, true)},
 	{ID: "context_menu", Category: CategorySystemMedia, LabelEN: "Context Menu", LabelZH: "右键菜单", Badge: "☰", Kind: ActionKeyStroke, KeyStroke: ks(110, false, false, false, false, false)},
-	{ID: "app_switcher", Category: CategorySystemMedia, LabelEN: "App Switcher", LabelZH: "切换应用", Badge: "⌘⇥", Kind: ActionKeyStroke, KeyStroke: ks(48, true, false, false, false, false)},
+	{ID: "app_switcher", Category: CategorySystemMedia, LabelEN: "App Switcher", LabelZH: "切换应用", Badge: "⌘⇥", Kind: ActionAppSwitcher},
 	{ID: "mission_control", Category: CategorySystemMedia, LabelEN: "Mission Control", LabelZH: "调度中心", Badge: "⌃↑", Kind: ActionKeyStroke, KeyStroke: ks(126, false, false, false, true, false)},
 	{ID: "space_left", Category: CategorySystemMedia, LabelEN: "Previous Space", LabelZH: "左侧桌面", Badge: "⌃←", Kind: ActionKeyStroke, KeyStroke: ks(123, false, false, false, true, false)},
 	{ID: "space_right", Category: CategorySystemMedia, LabelEN: "Next Space", LabelZH: "右侧桌面", Badge: "⌃→", Kind: ActionKeyStroke, KeyStroke: ks(124, false, false, false, true, false)},

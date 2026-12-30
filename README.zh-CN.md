@@ -126,12 +126,16 @@ go tool mygo vet .
 # 运行完整 Go 单元测试与竞态检测（无需 cgo）
 CGO_ENABLED=0 go test -race ./...
 
-# 构建 macOS Apple Silicon .app 与 .dmg 产物（输出至 build/）
-go tool mygo build -platform darwin/arm64
+# 查看本机可用的代码签名身份（若存在同名重复证书，请改用 40 位 SHA-1 指纹）
+security find-identity -v -p codesigning
+
+# 本地构建 macOS Apple Silicon .app（输出至 build/darwin-arm64/）
+# 本地快速开发构建：跳过 DMG 与公证，并始终显式传入真实签名身份 -sign
+go tool mygo build -platform darwin/arm64 -skip-dmg -skip-notarize -sign "<SIGNING_IDENTITY>"
 ```
 
-> [!NOTE]
-> 日常本地反复打包测试时，建议使用本机固定证书签名以保持 macOS TCC 权限（蓝牙、输入监控、辅助功能）稳定不失效，详见 [Docs/release.md](Docs/release.md#61-本地签名构建避免-tcc-权限失效)。
+> [!IMPORTANT]
+> **本地开发严禁使用 ad-hoc 签名**（既不要使用 `-sign "-"`，也不要省略 `-sign`）。ad-hoc 签名会在每次重新编译时改变 CDHash，导致 macOS TCC 权限（蓝牙、输入监控、辅助功能、麦克风）失效。如果本机已安装并授权过 `Developer ID Application` 签名的版本，本地构建请继续使用同一个 `Developer ID Application` 证书身份（不要切换为 `Apple Development`），以保持 Designated Requirement 一致。完整签名与校验步骤详见 [Docs/release.md](Docs/release.md#61-本地签名构建避免-tcc-权限失效)。
 
 ---
 

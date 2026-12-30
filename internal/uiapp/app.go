@@ -368,24 +368,43 @@ func (a *App) View() {
 	})
 }
 
+const (
+	// sidebarTitleBarBottomGap is the vertical clearance below the macOS traffic
+	// lights (TitleBar.Bottom) before the sidebar brand header begins.
+	sidebarTitleBarBottomGap float32 = 12
+	// sidebarTitleBarFullscreenInset is the compact top inset used when window
+	// controls are hidden (full screen or headless).
+	sidebarTitleBarFullscreenInset float32 = 16
+)
+
+func sidebarTitleBarClearance(b ui.TitleBar) float32 {
+	if b.Bottom > 0 {
+		return b.Bottom + sidebarTitleBarBottomGap
+	}
+	if b.Height > 0 {
+		return max(b.Height, sidebarTitleBarFullscreenInset)
+	}
+	return sidebarTitleBarFullscreenInset
+}
+
 func (a *App) sidebarView(c *ui.Context) {
 	titleBar := c.TitleBar()
 	ui.Column().Style(stSidebar).Children(func() {
 		// Draggable top titlebar clearance for macOS traffic lights (TitleBarHiddenInset).
-		// Sizes dynamically from c.TitleBar() with a 38 DIP floor so the traffic lights
-		// always sit comfortably above the brand header with generous breathing room.
+		// Anchors to TitleBar.Bottom (actual bottom edge of the traffic lights, per MyGo docs)
+		// rather than TitleBar.Height (which includes empty NSToolbar chrome up to 52–66 DIP
+		// on macOS Sequoia/Tahoe), leaving a crisp 12 DIP layout gap (~14–16pt visual breathing
+		// room) below the traffic lights while keeping the entire top band draggable.
 		ui.Box().DragWindow().Style(
 			stSidebarTitleBarDrag,
 			s.Height(func() float32 {
-				b := titleBar.Get()
-				h := max(b.Height, b.Bottom+12)
-				return max(h, 38)
+				return sidebarTitleBarClearance(titleBar.Get())
 			}),
 		)
 
 		ui.Column().Style(stSidebarBody).Children(func() {
 			// App brand header (non-interactive; also acts as a window drag handle).
-			ui.Row().DragWindow().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 6, 8, 6)).Children(func() {
+			ui.Row().DragWindow().Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 6, 6, 6)).Children(func() {
 				kColorIcon(kubaiColorBrandOrange, 20)
 				ui.Text("Xiaomi Remote").Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 			})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -240,8 +241,9 @@ type Controller struct {
 	// Permission watcher wake signal (buffered 1, non-blocking).
 	permWatchWake chan struct{}
 
-	// HID gesture recognizer.
-	gestures *atvv.GestureRecognizer
+	// HID gesture recognizer & stateful App Switcher session.
+	gestures    *atvv.GestureRecognizer
+	appSwitcher *appSwitcherSession
 
 	// Snapshot backing state (protected by c.mu).
 	snap          Snapshot
@@ -290,6 +292,9 @@ func NewController(mgr ble.Manager, host macos.Host, st *store.Store, opts ...Op
 	}
 
 	c.gestures = atvv.NewGestureRecognizer(c.buildGestureConfigLocked(), o.GestureScheduler, c.handleGestureEvent)
+	c.appSwitcher = newAppSwitcherSession(host, o.GestureScheduler, func(btn atvv.RemoteButton) {
+		c.recordButtonPressStat(btn, "app_switcher")
+	}, c.onAppSwitcherHostError)
 	return c
 }
 
@@ -426,6 +431,7 @@ func (c *Controller) Close() {
 	if c.gestures != nil {
 		c.gestures.Reset()
 	}
+	c.cancelAppSwitcher()
 	if scanH != nil {
 		_ = scanH.Close()
 	}
@@ -579,6 +585,7 @@ func (c *Controller) Disconnect() {
 	if oldDev != nil {
 		oldDev.closeHandles()
 	}
+	c.cancelAppSwitcher()
 	broadcast(snap, subs)
 }
 
@@ -887,6 +894,9 @@ func (c *Controller) refreshPermissions(forceHIDRetry bool) {
 	if forceHIDRetry || changed {
 		broadcast(snap, subs)
 	}
+	if !isPermissionGranted(perms.Accessibility) {
+		c.cancelAppSwitcher()
+	}
 
 	hidStarted := c.ensureHIDMonitor(forceHIDRetry)
 	if !hidStarted && changed {
@@ -915,6 +925,9 @@ func (c *Controller) updatePermissionsFromHost() bool {
 	c.mu.Unlock()
 	if changed {
 		broadcast(snap, subs)
+	}
+	if !isPermissionGranted(perms.Accessibility) {
+		c.cancelAppSwitcher()
 	}
 	c.wakePermissionWatcher()
 	return changed
@@ -1026,6 +1039,12 @@ func (c *Controller) UpdateSettings(fn func(*store.Settings)) {
 	c.mu.Unlock()
 
 	c.gestures.UpdateConfig(gCfg)
+	if !updated.CustomMappingEnabled ||
+		!maps.Equal(prev.ButtonMappings, updated.ButtonMappings) ||
+		prev.DoubleClickMs != updated.DoubleClickMs ||
+		prev.LongPressMs != updated.LongPressMs {
+		c.cancelAppSwitcher()
+	}
 	if c.host != nil && updated.OutputVolumePercent != prev.OutputVolumePercent {
 		c.host.SetOutputVolumePercent(updated.OutputVolumePercent)
 	}
@@ -1069,6 +1088,7 @@ func (c *Controller) RestoreDefaultMappings() {
 	c.mu.Unlock()
 
 	c.gestures.UpdateConfig(gCfg)
+	c.cancelAppSwitcher()
 	broadcast(snap, subs)
 }
 
@@ -1115,6 +1135,7 @@ func (c *Controller) ImportConfig(raw []byte) (store.ImportReport, error) {
 	c.mu.Unlock()
 
 	c.gestures.UpdateConfig(gCfg)
+	c.cancelAppSwitcher()
 	if c.host != nil {
 		c.host.SetOutputVolumePercent(updated.OutputVolumePercent)
 	}
@@ -1312,6 +1333,7 @@ func (c *Controller) onAdapterStateChange(state ble.AdapterState) {
 		if oldDev != nil {
 			oldDev.closeHandles()
 		}
+		c.cancelAppSwitcher()
 		broadcast(snap, subs)
 		return
 	}
@@ -2052,6 +2074,7 @@ func (c *Controller) handleAudioNotification(gen uint64, data []byte) {
 
 func (c *Controller) startVoiceStreaming(sessionID byte, implicit bool) {
 	c.StopRecordingPlayback()
+	c.cancelAppSwitcher()
 
 	c.mu.Lock()
 	if c.closed || c.snap.Phase != PhaseReady || c.snap.VoiceStreaming {
@@ -2473,6 +2496,7 @@ func (c *Controller) onDeviceDisconnected(gen uint64, usedCachedTarget bool) {
 	if wasStreaming {
 		c.stopVoiceStreaming("disconnected")
 	}
+	c.cancelAppSwitcher()
 
 	c.mu.Lock()
 	if c.closed || c.generation != gen {
@@ -2645,9 +2669,12 @@ func (c *Controller) handleHIDReport(rep macos.HIDReport) {
 
 	active := make(map[atvv.RemoteButton]bool, len(buttons))
 	ordinary := make([]atvv.RemoteButton, 0, len(buttons))
+	voicePressed := false
 	for _, b := range buttons {
 		active[b] = true
-		if b != atvv.ButtonVoice {
+		if b == atvv.ButtonVoice {
+			voicePressed = true
+		} else {
 			ordinary = append(ordinary, b)
 		}
 	}
@@ -2659,13 +2686,30 @@ func (c *Controller) handleHIDReport(rep macos.HIDReport) {
 	}
 	c.snap.ActiveButtons = active
 	mappingEnabled := c.snap.Settings.CustomMappingEnabled
+	var mappings map[atvv.RemoteButton]store.ButtonMapping
+	if mappingEnabled {
+		mappings = make(map[atvv.RemoteButton]store.ButtonMapping, len(c.snap.Settings.ButtonMappings))
+		maps.Copy(mappings, c.snap.Settings.ButtonMappings)
+	}
 	snap, subs := c.prepareBroadcastLocked()
 	c.mu.Unlock()
 
 	broadcast(snap, subs)
 
-	if mappingEnabled {
-		c.gestures.HandleButtons(ordinary)
+	if !mappingEnabled {
+		c.cancelAppSwitcher()
+		if c.appSwitcher != nil {
+			c.appSwitcher.clearTracking()
+		}
+		return
+	}
+
+	forwarded, forward, resetGestures := c.appSwitcher.handleHID(ordinary, voicePressed, mappings)
+	if resetGestures && c.gestures != nil {
+		c.gestures.Reset()
+	}
+	if forward {
+		c.gestures.HandleButtons(forwarded)
 	}
 }
 
@@ -2700,6 +2744,19 @@ func (c *Controller) handleGestureEvent(ev atvv.GestureEvent) {
 		return
 	}
 
+	if preset.Kind == store.ActionAppSwitcher {
+		resetGestures, errAction, err := c.appSwitcher.openFromGesture(ev.Button, ev.Kind)
+		if err != nil {
+			c.onAppSwitcherHostError(errAction, err)
+			return
+		}
+		if resetGestures && c.gestures != nil {
+			c.gestures.Reset()
+		}
+		c.recordButtonPressStat(ev.Button, preset.ID)
+		return
+	}
+
 	if err := c.executeAction(preset); err != nil {
 		if errors.Is(err, macos.ErrPermissionDenied) {
 			c.logWarn("hid", fmt.Sprintf("Action %s blocked: Accessibility permission denied (%v)", preset.ID, err))
@@ -2710,15 +2767,7 @@ func (c *Controller) handleGestureEvent(ev atvv.GestureEvent) {
 		return
 	}
 
-	if c.store != nil {
-		if stats, err := c.store.RecordButtonPress(ev.Button, preset.ID, c.opts.Now()); err == nil {
-			c.mu.Lock()
-			c.snap.Stats = stats
-			snap, subs := c.prepareBroadcastLocked()
-			c.mu.Unlock()
-			broadcast(snap, subs)
-		}
-	}
+	c.recordButtonPressStat(ev.Button, preset.ID)
 }
 
 func (c *Controller) executeAction(preset store.ActionPreset) error {
@@ -2730,6 +2779,8 @@ func (c *Controller) executeAction(preset store.ActionPreset) error {
 		if preset.KeyStroke != nil {
 			return c.host.SendKeyStroke(*preset.KeyStroke)
 		}
+	case store.ActionAppSwitcher:
+		return c.host.AppSwitcherAction("open")
 	case store.ActionMediaKey:
 		return c.host.SendMediaKey(preset.MediaKey)
 	case store.ActionMouseMove:
