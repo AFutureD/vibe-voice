@@ -9,9 +9,10 @@ permissions:
   contents: write
 
 jobs:
-  prepare-release:
-    name: Validate tag & create draft release
-    runs-on: ubuntu-latest
+  release:
+    name: Build, sign, notarize & publish (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -46,14 +47,6 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi
-
-  build-macos:
-    name: Build, sign, notarize & upload (macOS arm64)
-    needs: prepare-release
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v6
         with:
@@ -179,12 +172,7 @@ jobs:
             xcrun stapler validate "$dmg"
           done
 
-  publish:
-    name: Publish GitHub Release
-    needs: build-macos
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publish release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
